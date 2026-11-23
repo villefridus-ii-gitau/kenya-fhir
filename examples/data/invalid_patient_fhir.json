@@ -1,0 +1,20 @@
+{
+  "resourceType": "Patient",
+  "meta": {
+    "profile": [
+      "https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-patient"
+    ]
+  },
+  "identifier": [
+    {
+      "value": ""
+    }
+  ],
+  "name": [
+    {
+      "text": "Jane Wanjiku"
+    }
+  ],
+  "gender": "F",
+  "birthDate": "2026-02-30"
+}

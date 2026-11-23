@@ -1,0 +1,28 @@
+name: patient_mapping
+guide: core
+version: "1.0.0"
+resource: Patient
+profile: kenya-core-patient
+id_field: patient_id
+preserve_unmapped: true
+fields:
+  patient_id:
+    target: identifier[shaNumber].value
+  national_id:
+    target: identifier[nationalId].value
+  phone:
+    target: identifier[phoneNumber].value
+    transform: kenya_phone
+  full_name:
+    targets:
+      - target: name[0].text
+      - target: name[0].given
+        transform: split_name_given
+      - target: name[0].family
+        transform: split_name_family
+  birth_date:
+    target: birthDate
+    transform: date
+  gender:
+    target: gender
+    concept_map: kenya-gender

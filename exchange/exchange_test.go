@@ -1,0 +1,142 @@
+package exchange
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestProductionStageRequiresCertification(t *testing.T) {
+	client := NewClient(Config{
+		BaseURL: "https://hie.example.go.ke/fhir",
+		Stage:   StageProduction,
+	})
+	_, err := client.SubmitBundle(context.Background(), map[string]any{"resourceType": "Bundle", "type": "transaction"})
+	if !errors.Is(err, ErrCertificationRequired) {
+		t.Fatalf("expected ErrCertificationRequired, got %v", err)
+	}
+
+	// With attestation and CertificationID, production stage is allowed
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-DHA-Stage") != string(StageProduction) || r.Header.Get("X-Facility-MFL") != "13080" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"resourceType":"Bundle","type":"transaction-response"}`))
+	}))
+	defer srv.Close()
+
+	certified := NewClient(Config{
+		BaseURL:               srv.URL + "/",
+		Stage:                 StageProduction,
+		FacilityMFLCode:       "13080",
+		CertificationAttested: true,
+		CertificationID:       "DHA-CERT-2026-01",
+	})
+	resp, err := certified.SubmitBundle(context.Background(), map[string]any{"resourceType": "Bundle", "type": "transaction"})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("expected attested production request to succeed: err=%v resp=%+v", err, resp)
+	}
+}
+
+func TestRetriesIdempotencyAndPHIRedaction(t *testing.T) {
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var seenKeys []string
+	var authHeader string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		mu.Lock()
+		seenKeys = append(seenKeys, r.Header.Get("X-Idempotency-Key"))
+		authHeader = r.Header.Get("Authorization")
+		mu.Unlock()
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"issue":"busy"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{"resourceType": "OperationOutcome", "status": "accepted"})
+	}))
+	defer srv.Close()
+
+	client := NewClient(Config{
+		BaseURL:        srv.URL,
+		Stage:          StageSandbox,
+		BearerToken:    "tok-123",
+		MaxRetries:     2,
+		InitialBackoff: 5 * time.Millisecond,
+	})
+
+	patient := map[string]any{
+		"resourceType": "Patient",
+		"id":           "P10023",
+		"name":         []any{map[string]any{"text": "Jane Wanjiku"}},
+		"identifier":   []any{map[string]any{"value": "SHA-999"}},
+		"birthDate":    "1995-06-10",
+		"gender":       "female",
+	}
+
+	resp, err := client.SubmitResource(context.Background(), patient)
+	if err != nil {
+		t.Fatalf("SubmitResource failed: %v", err)
+	}
+	if resp.StatusCode != 200 || calls.Load() != 2 || authHeader != "Bearer tok-123" {
+		t.Fatalf("unexpected retry/auth behavior: status=%d calls=%d auth=%q", resp.StatusCode, calls.Load(), authHeader)
+	}
+	if len(seenKeys) != 2 || seenKeys[0] == "" || seenKeys[0] != seenKeys[1] {
+		t.Fatalf("expected identical non-empty X-Idempotency-Key across retries, got %v", seenKeys)
+	}
+	if strings.Contains(resp.Audit.RedactedDigest, "Jane Wanjiku") || strings.Contains(resp.Audit.RedactedDigest, "SHA-999") {
+		t.Fatalf("audit digest leaked PHI: %s", resp.Audit.RedactedDigest)
+	}
+	if len(client.AuditLog()) != 1 {
+		t.Fatalf("expected 1 audit log entry, got %d", len(client.AuditLog()))
+	}
+}
+
+func TestNonRetryableAndContextCancelStopsRetries(t *testing.T) {
+	// 400 Bad Request must not retry
+	var calls atomic.Int32
+	srv400 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"bad"}`))
+	}))
+	defer srv400.Close()
+
+	client400 := NewClient(Config{BaseURL: srv400.URL, MaxRetries: 3, InitialBackoff: time.Millisecond})
+	if _, err := client400.SubmitBundle(context.Background(), map[string]any{"resourceType": "Bundle"}); err == nil || calls.Load() != 1 {
+		t.Fatalf("expected 1 attempt for 400 error, got calls=%d err=%v", calls.Load(), err)
+	}
+
+	// Context cancellation during retry backoff exits immediately instead of looping
+	var slowCalls atomic.Int32
+	srv503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slowCalls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv503.Close()
+
+	clientCancel := NewClient(Config{BaseURL: srv503.URL, MaxRetries: 5, InitialBackoff: 500 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := clientCancel.SubmitBundle(ctx, map[string]any{"resourceType": "Bundle"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if time.Since(start) > 250*time.Millisecond || slowCalls.Load() != 1 {
+		t.Fatalf("expected immediate exit on cancel after 1 attempt, took %v calls=%d", time.Since(start), slowCalls.Load())
+	}
+}

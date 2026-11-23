@@ -1,0 +1,40 @@
+name: hospital_patients_csv_verify
+description: Verify hospital CSV records against predefined Kenya Core Patient and reverse-mapping routes
+database:
+  data_file: ./examples/data/patients.csv
+cases:
+  - name: Kenya Core Patients from CSV
+    route_id: core.patient.to_fhir
+    table: patients
+    expect:
+      status_code: 200
+      fhir_valid: true
+      resource_type: Patient
+      profile_url: https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-patient
+      required_paths:
+        - resource.id
+        - resource.name[0].family
+        - resource.name[0].given[0]
+      equals:
+        resource.id: "{{patient_id}}"
+        resource.identifier[shaNumber].value: "{{patient_id}}"
+        resource.gender: "{{gender}}"
+      round_trip: true
+      reverse_route_id: core.patient.from_fhir
+
+  - name: Negative test - invalid patient payload triggers clear validation errors
+    route_id: core.patient.validate
+    records:
+      - resourceType: Patient
+        meta:
+          profile:
+            - https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-patient
+        gender: F
+        birthDate: "2026-02-30"
+    expect:
+      status_code: 200
+      fhir_valid: false
+      expected_error_codes:
+        - REQUIRED_FIELD_MISSING
+        - TERMINOLOGY_BINDING_ERROR
+        - INVALID_DATE_FORMAT

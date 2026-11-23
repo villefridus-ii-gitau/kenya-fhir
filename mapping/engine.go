@@ -1,0 +1,710 @@
+package mapping
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kenya-fhir/kenya-fhir/profiles"
+	"github.com/kenya-fhir/kenya-fhir/terminology"
+)
+
+// Engine executes declarative bidirectional mappings between application records and FHIR R4 resources.
+type Engine struct {
+	mu          sync.RWMutex
+	profiles    *profiles.Registry
+	terminology *terminology.Registry
+	specs       map[string]*MappingSpec
+}
+
+// NewEngine creates a mapping Engine backed by profile and terminology registries.
+func NewEngine(profReg *profiles.Registry, termReg *terminology.Registry) *Engine {
+	if profReg == nil {
+		profReg = profiles.NewRegistry()
+	}
+	if termReg == nil {
+		termReg = terminology.NewRegistry()
+	}
+	return &Engine{
+		profiles:    profReg,
+		terminology: termReg,
+		specs:       make(map[string]*MappingSpec),
+	}
+}
+
+// RegisterSpec registers a parsed MappingSpec by its Name.
+func (e *Engine) RegisterSpec(spec *MappingSpec) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.specs[spec.Name] = spec
+}
+
+// GetSpec retrieves a registered MappingSpec by name.
+func (e *Engine) GetSpec(name string) (*MappingSpec, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	s, ok := e.specs[name]
+	return s, ok
+}
+
+// ListSpecs returns all registered MappingSpecs.
+func (e *Engine) ListSpecs() []*MappingSpec {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]*MappingSpec, 0, len(e.specs))
+	for _, s := range e.specs {
+		out = append(out, s)
+	}
+	return out
+}
+
+// LoadDir reads all mapping files in dir and registers them.
+func (e *Engine) LoadDir(dir string) error {
+	specs, err := LoadMappingsDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, s := range specs {
+		e.RegisterSpec(s)
+	}
+	return nil
+}
+
+// ToFHIR transforms an application data map into a FHIR R4 resource map according to mappingName.
+func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]any, error) {
+	spec, ok := e.GetSpec(mappingName)
+	if !ok {
+		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
+	}
+
+	profileTarget := spec.Profile
+	if profileTarget == "" {
+		profileTarget = spec.Resource
+	}
+	prof, _, err := e.profiles.ResolveProfile(spec.Guide, spec.Version, profileTarget)
+	if err != nil {
+		// Allow pure base resource fallback if guide has no specific profile registered for this resource
+		if spec.Resource == "" {
+			return nil, err
+		}
+	}
+
+	resType := spec.Resource
+	if resType == "" && prof != nil {
+		resType = prof.ResourceType
+	}
+	out := map[string]any{
+		"resourceType": resType,
+	}
+	if prof != nil && prof.CanonicalURL != "" {
+		out["meta"] = map[string]any{
+			"profile": []any{prof.CanonicalURL},
+		}
+	}
+
+	// Apply safe mapping-level defaults in deterministic order
+	defaultPaths := make([]string, 0, len(spec.Defaults))
+	for path := range spec.Defaults {
+		defaultPaths = append(defaultPaths, path)
+	}
+	sort.Strings(defaultPaths)
+	for _, path := range defaultPaths {
+		if err := setPathValue(out, path, spec.Defaults[path], prof, ""); err != nil {
+			return nil, fmt.Errorf("applying default %q: %w", path, err)
+		}
+	}
+
+	// Apply field mappings in deterministic order so array slices (e.g. identifier[])
+	// are emitted consistently across runs.
+	fieldNames := make([]string, 0, len(spec.Fields))
+	for fieldName := range spec.Fields {
+		fieldNames = append(fieldNames, fieldName)
+	}
+	sort.Strings(fieldNames)
+
+	for _, fieldName := range fieldNames {
+		fm := spec.Fields[fieldName]
+		rawVal, exists := lookupSourceValue(source, fieldName)
+		rules := fm.Rules()
+		for _, rule := range rules {
+			val := rawVal
+			hasVal := exists && val != nil && val != ""
+			if !hasVal {
+				if rule.Default != nil {
+					val = rule.Default
+					hasVal = true
+				} else if rule.Required {
+					return nil, fmt.Errorf("required source field %q is missing for target %q", fieldName, rule.Target)
+				} else {
+					continue
+				}
+			}
+
+			transformed, err := e.applyForwardTransform(val, rule)
+			if err != nil {
+				return nil, fmt.Errorf("field %q -> %q: %w", fieldName, rule.Target, err)
+			}
+			if err := setPathValue(out, rule.Target, transformed, prof, rule.System); err != nil {
+				return nil, fmt.Errorf("setting %q: %w", rule.Target, err)
+			}
+		}
+	}
+
+	// Derive resource id from id_field if not explicitly mapped
+	if _, hasID := out["id"]; !hasID && spec.IDField != "" {
+		if idVal, ok := lookupSourceValue(source, spec.IDField); ok && idVal != nil && fmt.Sprint(idVal) != "" {
+			out["id"] = sanitizeFHIRID(fmt.Sprint(idVal))
+		}
+	}
+
+	return out, nil
+}
+
+// FromFHIR converts a FHIR R4 resource back into the application's field structure.
+func (e *Engine) FromFHIR(mappingName string, fhirResource map[string]any) (map[string]any, error) {
+	spec, ok := e.GetSpec(mappingName)
+	if !ok {
+		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
+	}
+
+	profileTarget := spec.Profile
+	if profileTarget == "" {
+		profileTarget = spec.Resource
+	}
+	prof, _, _ := e.profiles.ResolveProfile(spec.Guide, spec.Version, profileTarget)
+
+	out := make(map[string]any)
+	mappedRoots := map[string]bool{
+		"resourceType": true,
+		"meta":         true,
+	}
+
+	for fieldName, fm := range spec.Fields {
+		rules := fm.Rules()
+		var collectedParts []string
+		var gotValue any
+		isMultiSplit := len(rules) > 1 && allNameSplitRules(rules)
+
+		for _, rule := range rules {
+			segs, err := parsePath(rule.Target)
+			if err == nil && len(segs) > 0 {
+				mappedRoots[segs[0].name] = true
+			}
+			raw, found := getPathValue(fhirResource, rule.Target, prof, rule.System)
+			if !found || raw == nil {
+				continue
+			}
+			inv := e.applyReverseTransform(raw, rule)
+			if isMultiSplit {
+				if s := strings.TrimSpace(fmt.Sprint(inv)); s != "" {
+					collectedParts = append(collectedParts, s)
+				}
+			} else if gotValue == nil {
+				gotValue = inv
+			}
+		}
+
+		if isMultiSplit && len(collectedParts) > 0 {
+			setNestedAppField(out, fieldName, strings.Join(collectedParts, " "))
+		} else if gotValue != nil {
+			setNestedAppField(out, fieldName, gotValue)
+		}
+	}
+
+	if spec.PreserveUnmapped {
+		unmapped := make(map[string]any)
+		for k, v := range fhirResource {
+			if !mappedRoots[k] {
+				unmapped[k] = v
+			}
+		}
+		if len(unmapped) > 0 {
+			out["_unmapped_fhir"] = unmapped
+		}
+	}
+
+	return out, nil
+}
+
+func allNameSplitRules(rules []TargetRule) bool {
+	for _, r := range rules {
+		if r.Transform != "split_name_given" && r.Transform != "split_name_family" {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) applyForwardTransform(val any, rule TargetRule) (any, error) {
+	if rule.ConceptMap != "" {
+		coding, err := e.terminology.Translate(rule.ConceptMap, fmt.Sprint(val))
+		if err != nil {
+			return nil, err
+		}
+		switch rule.Transform {
+		case "codeable_concept":
+			return map[string]any{
+				"coding": []any{map[string]any{"system": coding.System, "code": coding.Code, "display": coding.Display}},
+				"text":   coding.Display,
+			}, nil
+		case "coding":
+			return map[string]any{"system": coding.System, "code": coding.Code, "display": coding.Display}, nil
+		default:
+			return coding.Code, nil
+		}
+	}
+
+	switch rule.Transform {
+	case "", "identity":
+		if rule.ReferenceResource != "" {
+			return formatReference(rule.ReferenceResource, fmt.Sprint(val)), nil
+		}
+		return val, nil
+	case "date":
+		if t, ok := val.(time.Time); ok {
+			return t.Format("2006-01-02"), nil
+		}
+		return normalizeDate(fmt.Sprint(val))
+	case "datetime":
+		if t, ok := val.(time.Time); ok {
+			return t.UTC().Format(time.RFC3339), nil
+		}
+		return normalizeDateTime(fmt.Sprint(val))
+	case "lower":
+		return strings.ToLower(strings.TrimSpace(fmt.Sprint(val))), nil
+	case "upper":
+		return strings.ToUpper(strings.TrimSpace(fmt.Sprint(val))), nil
+	case "trim":
+		return strings.TrimSpace(fmt.Sprint(val)), nil
+	case "split_name_given":
+		parts := strings.Fields(fmt.Sprint(val))
+		if len(parts) <= 1 {
+			given := make([]any, 0, len(parts))
+			for _, p := range parts {
+				given = append(given, p)
+			}
+			return given, nil
+		}
+		// Return slice of given names (all except family name).
+		given := make([]any, 0, len(parts)-1)
+		for _, p := range parts[:len(parts)-1] {
+			given = append(given, p)
+		}
+		return given, nil
+	case "split_name_family":
+		parts := strings.Fields(fmt.Sprint(val))
+		if len(parts) == 0 {
+			return "", nil
+		}
+		return parts[len(parts)-1], nil
+	case "kenya_phone":
+		return normalizeKenyaPhone(fmt.Sprint(val)), nil
+	case "reference":
+		res := rule.ReferenceResource
+		if res == "" {
+			return map[string]any{"reference": fmt.Sprint(val)}, nil
+		}
+		return formatReference(res, fmt.Sprint(val)), nil
+	case "codeable_concept":
+		s := fmt.Sprint(val)
+		coding := map[string]any{"code": s}
+		if rule.System != "" {
+			coding["system"] = rule.System
+		}
+		return map[string]any{
+			"coding": []any{coding},
+			"text":   s,
+		}, nil
+	case "coding":
+		s := fmt.Sprint(val)
+		coding := map[string]any{"code": s}
+		if rule.System != "" {
+			coding["system"] = rule.System
+		}
+		return coding, nil
+	case "money_kes":
+		num, err := toFloat64(val)
+		if err != nil {
+			return nil, fmt.Errorf("invalid KES amount %v: %w", val, err)
+		}
+		return map[string]any{"value": num, "currency": "KES"}, nil
+	default:
+		return nil, fmt.Errorf("unknown transform %q", rule.Transform)
+	}
+}
+
+func (e *Engine) applyReverseTransform(val any, rule TargetRule) any {
+	if rule.ConceptMap != "" {
+		code := extractCode(val)
+		if local, ok := e.terminology.ReverseTranslate(rule.ConceptMap, code); ok {
+			return local
+		}
+		return code
+	}
+
+	switch rule.Transform {
+	case "split_name_given":
+		if arr, ok := val.([]any); ok {
+			parts := make([]string, 0, len(arr))
+			for _, item := range arr {
+				parts = append(parts, fmt.Sprint(item))
+			}
+			return strings.Join(parts, " ")
+		}
+		return fmt.Sprint(val)
+	case "reference":
+		return unwrapReference(val)
+	case "codeable_concept", "coding":
+		return extractCode(val)
+	case "money_kes":
+		if m, ok := val.(map[string]any); ok {
+			if v, has := m["value"]; has {
+				return v
+			}
+		}
+		return val
+	default:
+		if rule.ReferenceResource != "" {
+			return unwrapReference(val)
+		}
+		return val
+	}
+}
+
+func formatReference(resourceType, rawID string) map[string]any {
+	s := strings.TrimSpace(rawID)
+	if strings.Contains(s, "/") || strings.HasPrefix(s, "urn:uuid:") {
+		return map[string]any{"reference": s}
+	}
+	return map[string]any{"reference": resourceType + "/" + s}
+}
+
+func unwrapReference(val any) any {
+	if m, ok := val.(map[string]any); ok {
+		if ref, has := m["reference"].(string); has {
+			if idx := strings.LastIndex(ref, "/"); idx >= 0 {
+				return ref[idx+1:]
+			}
+			return ref
+		}
+	}
+	return val
+}
+
+func extractCode(val any) string {
+	switch v := val.(type) {
+	case string:
+		return v
+	case map[string]any:
+		if c, ok := v["code"].(string); ok {
+			return c
+		}
+		if codings, ok := v["coding"].([]any); ok && len(codings) > 0 {
+			if first, ok := codings[0].(map[string]any); ok {
+				if c, ok := first["code"].(string); ok {
+					return c
+				}
+			}
+		}
+		if t, ok := v["text"].(string); ok {
+			return t
+		}
+	}
+	return fmt.Sprint(val)
+}
+
+func normalizeDate(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	layouts := []string{"2006-01-02", time.RFC3339, "02/01/2006", "2006/01/02", "2006-01", "2006"}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			if layout == "2006" {
+				return t.Format("2006"), nil
+			}
+			if layout == "2006-01" {
+				return t.Format("2006-01"), nil
+			}
+			return t.Format("2006-01-02"), nil
+		}
+	}
+	return "", fmt.Errorf("invalid FHIR date %q", raw)
+}
+
+func normalizeDateTime(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	layouts := []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			if layout == "2006-01-02" {
+				return t.Format("2006-01-02T00:00:00Z"), nil
+			}
+			return t.UTC().Format(time.RFC3339), nil
+		}
+	}
+	return "", fmt.Errorf("invalid FHIR dateTime %q", raw)
+}
+
+func normalizeKenyaPhone(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), " ", "")
+	s = strings.ReplaceAll(s, "-", "")
+	if strings.HasPrefix(s, "07") || strings.HasPrefix(s, "01") {
+		return "+254" + s[1:]
+	}
+	if strings.HasPrefix(s, "254") {
+		return "+" + s
+	}
+	return s
+}
+
+func toFloat64(val any) (float64, error) {
+	switch v := val.(type) {
+	case float64:
+		return v, nil
+	case float32:
+		return float64(v), nil
+	case int:
+		return float64(v), nil
+	case int64:
+		return float64(v), nil
+	case string:
+		return strconv.ParseFloat(strings.TrimSpace(v), 64)
+	default:
+		return 0, fmt.Errorf("unsupported numeric type %T", val)
+	}
+}
+
+var fhirIDSanitizer = regexp.MustCompile(`[^A-Za-z0-9\-\.]`)
+
+func sanitizeFHIRID(raw string) string {
+	s := fhirIDSanitizer.ReplaceAllString(strings.TrimSpace(raw), "-")
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	return s
+}
+
+// pathSegment represents one step in a FHIR target path such as identifier[0] or identifier[shaNumber].
+type pathSegment struct {
+	name      string
+	hasIndex  bool
+	index     int
+	sliceName string
+}
+
+func parsePath(path string) ([]pathSegment, error) {
+	parts := strings.Split(path, ".")
+	segs := make([]pathSegment, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return nil, fmt.Errorf("empty segment in path %q", path)
+		}
+		lb := strings.Index(part, "[")
+		if lb < 0 {
+			segs = append(segs, pathSegment{name: part})
+			continue
+		}
+		rb := strings.Index(part, "]")
+		if rb < lb {
+			return nil, fmt.Errorf("malformed bracket in path %q", path)
+		}
+		name := part[:lb]
+		inner := part[lb+1 : rb]
+		if idx, err := strconv.Atoi(inner); err == nil {
+			segs = append(segs, pathSegment{name: name, hasIndex: true, index: idx})
+		} else {
+			segs = append(segs, pathSegment{name: name, sliceName: inner})
+		}
+	}
+	return segs, nil
+}
+
+func lookupSourceValue(source map[string]any, fieldPath string) (any, bool) {
+	if v, ok := source[fieldPath]; ok {
+		return v, true
+	}
+	parts := strings.Split(fieldPath, ".")
+	var cur any = source
+	for _, p := range parts {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		v, exists := m[p]
+		if !exists {
+			return nil, false
+		}
+		cur = v
+	}
+	return cur, true
+}
+
+func setNestedAppField(out map[string]any, fieldPath string, val any) {
+	parts := strings.Split(fieldPath, ".")
+	cur := out
+	for i := 0; i < len(parts)-1; i++ {
+		next, ok := cur[parts[i]].(map[string]any)
+		if !ok {
+			next = make(map[string]any)
+			cur[parts[i]] = next
+		}
+		cur = next
+	}
+	cur[parts[len(parts)-1]] = val
+}
+
+func setPathValue(root map[string]any, path string, val any, prof *profiles.ProfileDefinition, explicitSystem string) error {
+	segs, err := parsePath(path)
+	if err != nil {
+		return err
+	}
+	cur := root
+	resType, _ := root["resourceType"].(string)
+
+	for i, seg := range segs {
+		isLast := i == len(segs)-1
+		if !seg.hasIndex && seg.sliceName == "" {
+			if isLast {
+				cur[seg.name] = val
+				return nil
+			}
+			next, ok := cur[seg.name].(map[string]any)
+			if !ok {
+				next = make(map[string]any)
+				cur[seg.name] = next
+			}
+			cur = next
+			continue
+		}
+
+		// Array element (either numeric index or named slice)
+		arr, _ := cur[seg.name].([]any)
+		var targetIdx int
+
+		if seg.hasIndex {
+			targetIdx = seg.index
+			for len(arr) <= targetIdx {
+				arr = append(arr, map[string]any{})
+			}
+			if explicitSystem != "" && seg.name == "identifier" {
+				if m, ok := arr[targetIdx].(map[string]any); ok {
+					m["system"] = explicitSystem
+				}
+			}
+		} else {
+			// Named slice: find existing item matching slice discriminator or append new one
+			discField, discVal := resolveSliceDiscriminator(prof, resType, seg.name, seg.sliceName, explicitSystem)
+			targetIdx = -1
+			for idx, item := range arr {
+				if m, ok := item.(map[string]any); ok && discVal != "" && m[discField] == discVal {
+					targetIdx = idx
+					break
+				}
+			}
+			if targetIdx == -1 {
+				item := map[string]any{}
+				if discVal != "" {
+					item[discField] = discVal
+				}
+				arr = append(arr, item)
+				targetIdx = len(arr) - 1
+			}
+		}
+
+		if isLast {
+			arr[targetIdx] = val
+			cur[seg.name] = arr
+			return nil
+		}
+
+		nextMap, ok := arr[targetIdx].(map[string]any)
+		if !ok {
+			nextMap = make(map[string]any)
+			arr[targetIdx] = nextMap
+		}
+		cur[seg.name] = arr
+		cur = nextMap
+	}
+	return nil
+}
+
+func getPathValue(root map[string]any, path string, prof *profiles.ProfileDefinition, explicitSystem string) (any, bool) {
+	segs, err := parsePath(path)
+	if err != nil {
+		return nil, false
+	}
+	var cur any = root
+	resType, _ := root["resourceType"].(string)
+
+	for _, seg := range segs {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		next, exists := m[seg.name]
+		if !exists {
+			return nil, false
+		}
+		if !seg.hasIndex && seg.sliceName == "" {
+			cur = next
+			continue
+		}
+		arr, ok := next.([]any)
+		if !ok {
+			return nil, false
+		}
+		if seg.hasIndex {
+			if seg.index < 0 || seg.index >= len(arr) {
+				return nil, false
+			}
+			cur = arr[seg.index]
+		} else {
+			discField, discVal := resolveSliceDiscriminator(prof, resType, seg.name, seg.sliceName, explicitSystem)
+			found := false
+			for _, item := range arr {
+				if im, ok := item.(map[string]any); ok && discVal != "" && im[discField] == discVal {
+					cur = im
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, false
+			}
+		}
+	}
+	return cur, true
+}
+
+func resolveSliceDiscriminator(prof *profiles.ProfileDefinition, resType, fieldName, sliceName, explicitSystem string) (string, string) {
+	if explicitSystem != "" {
+		if fieldName == "extension" {
+			return "url", explicitSystem
+		}
+		return "system", explicitSystem
+	}
+	if prof != nil && prof.Slices != nil {
+		if sliceMap, ok := prof.Slices[resType+"."+fieldName]; ok {
+			if sd, ok := sliceMap[sliceName]; ok {
+				if sd.ExtensionURL != "" {
+					return "url", sd.ExtensionURL
+				}
+				if sd.FixedSystem != "" {
+					return "system", sd.FixedSystem
+				}
+			}
+		}
+		if fieldName == "extension" && prof.Extensions != nil {
+			if extURL, ok := prof.Extensions[sliceName]; ok {
+				return "url", extURL
+			}
+		}
+	}
+	if sys, ok := terminology.KenyaIdentifierSystems[sliceName]; ok {
+		return "system", sys
+	}
+	return "system", ""
+}

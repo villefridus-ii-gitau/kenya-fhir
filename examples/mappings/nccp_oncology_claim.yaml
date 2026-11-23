@@ -1,0 +1,31 @@
+name: nccp_oncology_claim
+guide: nccp
+version: "1.0.0"
+resource: Claim
+profile: nccp-oncology-claim
+id_field: claim_id
+defaults:
+  status: active
+  use: claim
+  priority:
+    coding:
+      - system: http://terminology.hl7.org/CodeSystem/processpriority
+        code: normal
+fields:
+  claim_id:
+    target: id
+  patient_id:
+    target: patient
+    transform: reference
+    reference_resource: Patient
+  provider_mfl:
+    target: provider
+    transform: reference
+    reference_resource: Organization
+  claim_type:
+    target: type
+    transform: codeable_concept
+    concept_map: sha-claim-type
+  created_at:
+    target: created
+    transform: datetime

@@ -1,0 +1,61 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:00000000-0000-4000-8000-000000000001",
+      "request": {
+        "method": "PUT",
+        "url": "Patient/P10023"
+      },
+      "resource": {
+        "resourceType": "Patient",
+        "id": "P10023",
+        "meta": {
+          "profile": [
+            "https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-patient"
+          ]
+        },
+        "identifier": [
+          {
+            "system": "https://fhir.dha.go.ke/fhir/identifier/shanumber",
+            "value": "P10023"
+          }
+        ],
+        "name": [
+          {
+            "text": "Jane Wanjiku",
+            "family": "Wanjiku",
+            "given": ["Jane"]
+          }
+        ],
+        "gender": "female",
+        "birthDate": "1995-06-10"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:00000000-0000-4000-8000-000000000002",
+      "request": {
+        "method": "PUT",
+        "url": "Encounter/ENC-1"
+      },
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "ENC-1",
+        "meta": {
+          "profile": [
+            "https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-encounter"
+          ]
+        },
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "subject": {
+          "reference": "urn:uuid:00000000-0000-4000-8000-000000000001"
+        }
+      }
+    }
+  ]
+}

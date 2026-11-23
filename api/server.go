@@ -1,0 +1,586 @@
+// Package api exposes the Kenya FHIR R4 Integration Engine over HTTP/JSON
+// alongside importable predefined domain routes, expectation verification, and
+// the embedded Visual Mapping Studio UI.
+//
+// Built-in Endpoints:
+//   - GET  /health                   Service health check
+//   - GET  /v1/guides                List all six Kenya DHA Implementation Guides
+//   - GET  /v1/profiles?guide=...    List profiles for a guide (or all guides)
+//   - GET  /v1/mappings              List registered declarative MappingSpecs
+//   - POST /v1/mappings              Register a YAML/JSON MappingSpec (body: {"spec": "..."})
+//   - GET  /v1/routes                List built-in and imported predefined domain routes
+//   - POST /v1/routes/import         Import a predefined guide pack ("all", "core", ...) or custom YAML/JSON RoutePack
+//   - POST /v1/transform/to-fhir     Transform an application record to a validated FHIR R4 resource
+//   - POST /v1/transform/from-fhir   Reverse-map a FHIR R4 resource back to application fields
+//   - POST /v1/validate              Validate a FHIR R4 resource or Bundle
+//   - POST /v1/bundle                Compose and validate a FHIR R4 Bundle
+//   - GET  /v1/structuremap?mapping= Export a registered MappingSpec as a FHIR R4 StructureMap
+//   - POST /v1/verify/run            Run a verification suite against inline records or configured SourceConnector
+//   - GET  /ui/                      Serve the embedded Studio HTML UI
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/kenya-fhir/kenya-fhir/engine"
+	"github.com/kenya-fhir/kenya-fhir/profiles"
+	"github.com/kenya-fhir/kenya-fhir/routes"
+	"github.com/kenya-fhir/kenya-fhir/ui"
+	"github.com/kenya-fhir/kenya-fhir/verify"
+)
+
+// MountOptions configures mounting the Kenya FHIR server and predefined routes
+// onto an existing *http.ServeMux.
+type MountOptions struct {
+	Prefix           string   // Optional URL prefix such as "/api/fhir"
+	PredefinedGuides []string // Guide packs to import (e.g. ["all"] or ["core", "eclaims"])
+	RoutesFile       string   // Optional YAML/JSON RoutePack file path
+	EnableUI         bool     // Serve Studio UI at / and /ui/ (default false if omitted unless configured)
+}
+
+// Server exposes the Kenya FHIR transformation, validation, bundle, predefined
+// route dispatching, verification, and StructureMap engine over HTTP.
+type Server struct {
+	Adapter *engine.FHIRAdapter
+	mux     *http.ServeMux
+
+	mu           sync.RWMutex
+	imported     []routes.RouteSpec
+	byID         map[string]routes.RouteSpec
+	byMethodPath map[string]routes.RouteSpec
+	byPath       map[string][]routes.RouteSpec
+}
+
+// NewServer constructs an HTTP Server bound to an initialized FHIRAdapter.
+func NewServer(adapter *engine.FHIRAdapter) *Server {
+	s := &Server{
+		Adapter:      adapter,
+		mux:          http.NewServeMux(),
+		byID:         make(map[string]routes.RouteSpec),
+		byMethodPath: make(map[string]routes.RouteSpec),
+		byPath:       make(map[string][]routes.RouteSpec),
+	}
+	s.registerBuiltinRoutes()
+	return s
+}
+
+// Mount creates a Server, imports any requested predefined or file-based routes,
+// and mounts it onto mux under opts.Prefix (for example "/api/fhir").
+func Mount(mux *http.ServeMux, adapter *engine.FHIRAdapter, opts MountOptions) (*Server, error) {
+	if mux == nil {
+		return nil, fmt.Errorf("mux is required")
+	}
+	srv := NewServer(adapter)
+	if len(opts.PredefinedGuides) > 0 {
+		if err := srv.ImportPredefinedRoutes(opts.PredefinedGuides...); err != nil {
+			return nil, err
+		}
+	}
+	if opts.RoutesFile != "" {
+		if err := srv.ImportRoutesFile(opts.RoutesFile); err != nil {
+			return nil, err
+		}
+	}
+	prefix := routes.NormalizePrefix(opts.Prefix)
+	if prefix == "" {
+		mux.Handle("/", srv)
+	} else {
+		mux.Handle(prefix+"/", http.StripPrefix(prefix, srv))
+	}
+	return srv, nil
+}
+
+// ServeHTTP dispatches incoming HTTP requests to built-in or imported predefined routes.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) registerBuiltinRoutes() {
+	s.mux.HandleFunc(routes.PathHealth, s.handleHealth)
+	s.mux.HandleFunc(routes.PathGuides, s.handleGuides)
+	s.mux.HandleFunc(routes.PathProfiles, s.handleProfiles)
+	s.mux.HandleFunc(routes.PathMappings, s.handleMappings)
+	s.mux.HandleFunc(routes.PathRoutes, s.handleRoutes)
+	s.mux.HandleFunc(routes.PathRoutesImport, s.handleRoutesImport)
+	s.mux.HandleFunc(routes.PathToFHIR, s.handleToFHIR)
+	s.mux.HandleFunc(routes.PathFromFHIR, s.handleFromFHIR)
+	s.mux.HandleFunc(routes.PathValidate, s.handleValidate)
+	s.mux.HandleFunc(routes.PathBundle, s.handleBundle)
+	s.mux.HandleFunc(routes.PathStructureMap, s.handleStructureMap)
+	s.mux.HandleFunc(routes.PathVerifyRun, s.handleVerifyRun)
+	s.mux.HandleFunc(routes.PathUI, s.handleUI)
+	s.mux.HandleFunc("/", s.handleDispatch)
+}
+
+// ImportRoutePack validates and registers all routes in pack on the Server.
+func (s *Server) ImportRoutePack(pack *routes.RoutePack) error {
+	var reg *profiles.Registry
+	if s.Adapter != nil {
+		reg = s.Adapter.Profiles()
+	}
+	if err := routes.ValidatePack(pack, reg); err != nil {
+		return err
+	}
+
+	prefix := routes.NormalizePrefix(pack.Prefix)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, r := range pack.Routes {
+		cp := r
+		cp.Path = routes.JoinPath(prefix, r.Path)
+		cp.Method = strings.ToUpper(strings.TrimSpace(cp.Method))
+		if _, dupID := s.byID[cp.ID]; dupID {
+			return fmt.Errorf("route id %q is already imported", cp.ID)
+		}
+		key := cp.Method + " " + cp.Path
+		if _, dupPath := s.byMethodPath[key]; dupPath {
+			return fmt.Errorf("route %s is already imported", key)
+		}
+	}
+
+	for _, r := range pack.Routes {
+		cp := r
+		cp.Path = routes.JoinPath(prefix, r.Path)
+		cp.Method = strings.ToUpper(strings.TrimSpace(cp.Method))
+		key := cp.Method + " " + cp.Path
+		s.imported = append(s.imported, cp)
+		s.byID[cp.ID] = cp
+		s.byMethodPath[key] = cp
+		s.byPath[cp.Path] = append(s.byPath[cp.Path], cp)
+	}
+	return nil
+}
+
+// ImportPredefinedRoutes imports one or more predefined Kenya DHA guide route packs
+// ("all", "core", "eclaims", "kps", "erx", "ems", "nccp").
+func (s *Server) ImportPredefinedRoutes(names ...string) error {
+	for _, name := range names {
+		clean := strings.TrimSpace(name)
+		if clean == "" || strings.EqualFold(clean, "none") {
+			continue
+		}
+		pack, err := routes.PredefinedPack(clean)
+		if err != nil {
+			return err
+		}
+		if err := s.ImportRoutePack(pack); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ImportRoutesFile loads a YAML or JSON RoutePack from path and imports it.
+func (s *Server) ImportRoutesFile(path string) error {
+	pack, err := routes.LoadRoutePackFile(path)
+	if err != nil {
+		return err
+	}
+	return s.ImportRoutePack(pack)
+}
+
+// ImportedRoutes returns a copy of all imported predefined or custom domain routes.
+func (s *Server) ImportedRoutes() []routes.RouteSpec {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]routes.RouteSpec, len(s.imported))
+	copy(out, s.imported)
+	return out
+}
+
+// AllRoutes returns both built-in adapter routes and imported domain routes.
+func (s *Server) AllRoutes() []routes.RouteSpec {
+	builtin := routes.BuiltinAdapterRoutes()
+	imported := s.ImportedRoutes()
+	out := make([]routes.RouteSpec, 0, len(builtin)+len(imported))
+	out = append(out, builtin...)
+	out = append(out, imported...)
+	return out
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "kenya-fhir"})
+}
+
+func (s *Server) handleGuides(w http.ResponseWriter, _ *http.Request) {
+	guides := s.Adapter.Profiles().ListGuides()
+	writeJSON(w, http.StatusOK, map[string]any{"guides": guides})
+}
+
+func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
+	guide := profiles.GuideID(strings.TrimSpace(r.URL.Query().Get("guide")))
+	profs := s.Adapter.Profiles().ListProfiles(guide)
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": profs})
+}
+
+func (s *Server) handleMappings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"mappings": s.Adapter.Mapper().ListSpecs()})
+	case http.MethodPost:
+		var body struct {
+			Spec string `json:"spec"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		spec, err := s.Adapter.RegisterMapping([]byte(body.Spec))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"mapping": spec})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	builtin := routes.BuiltinAdapterRoutes()
+	imported := s.ImportedRoutes()
+	all := make([]routes.RouteSpec, 0, len(builtin)+len(imported))
+	all = append(all, builtin...)
+	all = append(all, imported...)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"builtin":  builtin,
+		"imported": imported,
+		"routes":   all,
+	})
+}
+
+func (s *Server) handleRoutesImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Pack   string   `json:"pack"`
+		Guides []string `json:"guides"`
+		Spec   string   `json:"spec"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	switch {
+	case req.Spec != "":
+		pack, err := routes.ParseRoutePack([]byte(req.Spec))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.ImportRoutePack(pack); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	case len(req.Guides) > 0:
+		if err := s.ImportPredefinedRoutes(req.Guides...); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	case req.Pack != "":
+		if err := s.ImportPredefinedRoutes(req.Pack); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "provide 'pack', 'guides', or 'spec'")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{"imported": s.ImportedRoutes()})
+}
+
+func (s *Server) handleToFHIR(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Mapping string         `json:"mapping"`
+		Record  map[string]any `json:"record"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := s.Adapter.ToFHIR(req.Mapping, req.Record)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleFromFHIR(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Mapping  string         `json:"mapping"`
+		Resource map[string]any `json:"resource"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := s.Adapter.FromFHIR(req.Mapping, req.Resource)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+func (s *Server) handleValidate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Guide    profiles.GuideID `json:"guide"`
+		Version  string           `json:"version"`
+		Profile  string           `json:"profile"`
+		Resource map[string]any   `json:"resource"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	guide := req.Guide
+	if guide == "" {
+		guide = profiles.GuideCore
+	}
+	var res any
+	if req.Resource["resourceType"] == "Bundle" {
+		res = s.Adapter.Validator().ValidateBundle(guide, req.Version, req.Resource)
+	} else {
+		res = s.Adapter.Validator().ValidateResource(guide, req.Version, req.Profile, req.Resource)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Type        string              `json:"type"`
+		UseUUIDs    bool                `json:"use_uuids"`
+		ResolveRefs bool                `json:"resolve_refs"`
+		Items       []engine.BundleItem `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	bundle, valRes, err := s.Adapter.ComposeBundle(engine.BundleOptions{
+		Type:        req.Type,
+		UseUUIDs:    req.UseUUIDs,
+		ResolveRefs: req.ResolveRefs,
+	}, req.Items)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bundle": bundle, "validation": valRes})
+}
+
+func (s *Server) handleStructureMap(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.URL.Query().Get("mapping"))
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "mapping query parameter is required")
+		return
+	}
+	sm, err := s.Adapter.ExportStructureMap(name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sm)
+}
+
+func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var suite verify.VerifySuite
+	if err := json.NewDecoder(r.Body).Decode(&suite); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if suite.Database != nil && (suite.Database.DSN != "" || suite.Database.DataFile != "") {
+		writeError(w, http.StatusBadRequest, "external database DSN/data_file cannot be supplied over HTTP; configure Adapter.SourceConnector or pass inline records")
+		return
+	}
+	if len(suite.Cases) == 0 {
+		writeError(w, http.StatusBadRequest, "suite must include at least one test case")
+		return
+	}
+
+	runner := verify.NewRunner(verify.Options{
+		Handler:   s,
+		Adapter:   s.Adapter,
+		Connector: s.Adapter.SourceConnector(),
+		Routes:    s.AllRoutes(),
+	})
+	report, err := runner.RunSuite(r.Context(), &suite)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) handleDispatch(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	if path == "/" || strings.HasPrefix(path, routes.PathUI) {
+		s.handleUI(w, r)
+		return
+	}
+
+	s.mu.RLock()
+	rt, matched := s.byMethodPath[r.Method+" "+path]
+	pathRoutes := s.byPath[path]
+	s.mu.RUnlock()
+
+	if matched {
+		s.executeImportedRoute(w, r, rt)
+		return
+	}
+
+	if len(pathRoutes) > 0 {
+		allowed := make([]string, 0, len(pathRoutes))
+		for _, pr := range pathRoutes {
+			allowed = append(allowed, pr.Method)
+		}
+		sort.Strings(allowed)
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{
+			"error":           fmt.Sprintf("method %s not allowed on %s", r.Method, path),
+			"allowed_methods": allowed,
+		})
+		return
+	}
+
+	// Unknown route: suggest closest built-in or imported path to prevent typos
+	all := s.AllRoutes()
+	candidates := make([]string, 0, len(all))
+	for _, item := range all {
+		candidates = append(candidates, item.Path)
+	}
+	suggestion := routes.SuggestClosestPath(path, candidates)
+	resp := map[string]any{
+		"error":                     fmt.Sprintf("route not found: %s %s", r.Method, path),
+		"available_routes_endpoint": routes.PathRoutes,
+	}
+	if suggestion != "" {
+		resp["suggestion"] = suggestion
+	}
+	writeJSON(w, http.StatusNotFound, resp)
+}
+
+func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt routes.RouteSpec) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
+		return
+	}
+
+	switch rt.Mode {
+	case routes.ModeToFHIR:
+		rec := body
+		if wrapped, ok := body["record"].(map[string]any); ok && len(body) <= 2 {
+			rec = wrapped
+		}
+		res, err := s.Adapter.ToFHIR(rt.Mapping, rec)
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		if rt.Strict && !res.Validation.Valid {
+			writeJSON(w, http.StatusUnprocessableEntity, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+
+	case routes.ModeFromFHIR:
+		resPayload := body
+		if wrapped, ok := body["resource"].(map[string]any); ok && len(body) <= 2 {
+			resPayload = wrapped
+		}
+		out, err := s.Adapter.FromFHIR(rt.Mapping, resPayload)
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": out})
+
+	case routes.ModeValidate:
+		resPayload := body
+		if wrapped, ok := body["resource"].(map[string]any); ok && len(body) <= 3 {
+			resPayload = wrapped
+		}
+		guide := rt.Guide
+		if guide == "" {
+			guide = profiles.GuideCore
+		}
+		var valRes any
+		if resPayload["resourceType"] == "Bundle" {
+			valRes = s.Adapter.Validator().ValidateBundle(guide, rt.Version, resPayload)
+		} else {
+			valRes = s.Adapter.Validator().ValidateResource(guide, rt.Version, rt.Profile, resPayload)
+		}
+		writeJSON(w, http.StatusOK, valRes)
+
+	case routes.ModeBundle:
+		rawItems, _ := body["items"].([]any)
+		bBytes, _ := json.Marshal(rawItems)
+		var items []engine.BundleItem
+		if err := json.Unmarshal(bBytes, &items); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		bType, _ := body["type"].(string)
+		bundle, valRes, err := s.Adapter.ComposeBundle(engine.BundleOptions{
+			Type:        bType,
+			UseUUIDs:    true,
+			ResolveRefs: true,
+		}, items)
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"bundle": bundle, "validation": valRes})
+	}
+}
+
+func (s *Server) handleUI(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(ui.IndexHTML))
+}
+
+func writeJSON(w http.ResponseWriter, code int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{"error": msg})
+}

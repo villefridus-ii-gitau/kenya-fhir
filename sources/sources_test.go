@@ -1,0 +1,263 @@
+package sources_test
+
+import (
+	"context"
+	stdsql "database/sql"
+	"strings"
+	"testing"
+
+	"github.com/kenya-fhir/kenya-fhir/sources"
+	"github.com/kenya-fhir/kenya-fhir/sources/generic"
+	"github.com/kenya-fhir/kenya-fhir/sources/nosql"
+	sqlconn "github.com/kenya-fhir/kenya-fhir/sources/sql"
+	_ "github.com/kenya-fhir/kenya-fhir/sources/sql/drivers"
+)
+
+type mockSQLExec struct {
+	queries []string
+	args    [][]any
+	pages   map[int][]map[string]any
+	callNum int
+}
+
+func (m *mockSQLExec) PingContext(context.Context) error { return nil }
+
+func (m *mockSQLExec) QueryRows(_ context.Context, query string, args ...any) ([]map[string]any, error) {
+	m.queries = append(m.queries, query)
+	m.args = append(m.args, args)
+	if strings.Contains(query, "information_schema.columns") {
+		return []map[string]any{
+			{"table_name": "patients", "column_name": "patient_id", "data_type": "varchar", "is_nullable": "NO"},
+			{"table_name": "patients", "column_name": "full_name", "data_type": "varchar", "is_nullable": "NO"},
+		}, nil
+	}
+	if m.pages != nil {
+		rows := m.pages[m.callNum]
+		m.callNum++
+		return rows, nil
+	}
+	return []map[string]any{
+		{"id": "1", "patient_id": "P10023", "full_name": "Jane Wanjiku", "gender": "female", "birth_date": "1995-06-10", "updated_at": "2026-11-23T08:00:00Z"},
+	}, nil
+}
+
+func (m *mockSQLExec) Close() error { return nil }
+
+func TestGenericConnector(t *testing.T) {
+	ctx := context.Background()
+	gen := generic.NewConnector()
+	if gen.Name() != "generic" {
+		t.Fatalf("unexpected name %q", gen.Name())
+	}
+
+	// CSV + JSON array + JSON single object
+	if err := gen.LoadCSV("patients", strings.NewReader("id,patient_id,full_name,gender,birth_date,updated_at\n1,P10023,Jane Wanjiku,female,1995-06-10,2026-11-23T08:00:00Z\n2,P10024,John Kamau,male,1988-01-05,2026-11-23T09:00:00Z\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gen.LoadJSON("visits", []byte(`[{"visit_id":"V1"},{"visit_id":"V2"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gen.LoadJSON("single", []byte(`{"id":"S1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gen.LoadJSON("bad", []byte(`{invalid`)); err == nil {
+		t.Fatalf("expected error on invalid JSON")
+	}
+
+	schemas, err := gen.DiscoverSchema(ctx)
+	if err != nil || len(schemas) != 3 {
+		t.Fatalf("unexpected generic schemas: %+v err=%v", schemas, err)
+	}
+	recs, err := gen.FetchRecords(ctx, "patients", sources.QueryOptions{Limit: 1, Offset: 0, Filters: map[string]any{"gender": "female"}})
+	if err != nil || len(recs) != 1 || recs[0]["patient_id"] != "P10023" {
+		t.Fatalf("unexpected generic fetch: %+v err=%v", recs, err)
+	}
+	// Offset beyond length returns empty slice
+	empty, err := gen.FetchRecords(ctx, "patients", sources.QueryOptions{Offset: 99})
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty slice beyond offset, got %+v err=%v", empty, err)
+	}
+
+	// StreamRecords
+	ch, errs := gen.StreamRecords(ctx, "patients", sources.QueryOptions{})
+	var streamed int
+	for range ch {
+		streamed++
+	}
+	if err := <-errs; err != nil || streamed != 2 {
+		t.Fatalf("expected 2 streamed records, got %d err=%v", streamed, err)
+	}
+
+	// TrackChanges filters by since watermark
+	changes, err := gen.TrackChanges(ctx, "patients", "2026-11-23T08:30:00Z")
+	if err != nil || len(changes) != 1 || changes[0].Record["patient_id"] != "P10024" {
+		t.Fatalf("unexpected generic TrackChanges: %+v err=%v", changes, err)
+	}
+}
+
+func TestSQLConnectorDialectsStreamingAndSafety(t *testing.T) {
+	ctx := context.Background()
+
+	dialects := []struct {
+		dialect     sqlconn.Dialect
+		wantQuote   string
+		wantPlace   string
+	}{
+		{sqlconn.DialectPostgres, `"patients"`, "$1"},
+		{sqlconn.DialectMySQL, "`patients`", "?"},
+		{sqlconn.DialectSQLite, `"patients"`, "?"},
+		{sqlconn.DialectSQLServer, "[patients]", "@p1"},
+		{sqlconn.DialectOracle, `"patients"`, ":1"},
+	}
+
+	for _, tc := range dialects {
+		exec := &mockSQLExec{}
+		conn := sqlconn.NewConnector(tc.dialect, "public", exec)
+		if err := conn.Connect(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.FetchRecords(ctx, "patients", sources.QueryOptions{
+			Filters: map[string]any{"gender": "female"},
+			OrderBy: "patient_id",
+			Limit:   5,
+			Offset:  1,
+		}); err != nil {
+			t.Fatalf("dialect %s FetchRecords failed: %v", tc.dialect, err)
+		}
+		lastQ := exec.queries[len(exec.queries)-1]
+		if !strings.Contains(lastQ, tc.wantQuote) || !strings.Contains(lastQ, tc.wantPlace) {
+			t.Fatalf("dialect %s query %q missing %q or %q", tc.dialect, lastQ, tc.wantQuote, tc.wantPlace)
+		}
+	}
+
+	// SQL injection attempt on table/column/orderBy is rejected
+	exec := &mockSQLExec{}
+	pg := sqlconn.NewConnector(sqlconn.DialectPostgres, "public", exec)
+	if _, err := pg.FetchRecords(ctx, "patients; DROP TABLE users", sources.QueryOptions{}); err == nil {
+		t.Fatalf("expected unsafe table name to be rejected")
+	}
+	if _, err := pg.FetchRecords(ctx, "patients", sources.QueryOptions{Filters: map[string]any{"bad col": "x"}}); err == nil {
+		t.Fatalf("expected unsafe filter column to be rejected")
+	}
+	if _, err := pg.FetchRecords(ctx, "patients", sources.QueryOptions{OrderBy: "1; DROP"}); err == nil {
+		t.Fatalf("expected unsafe order_by to be rejected")
+	}
+
+	// Schema discovery + TrackChanges
+	sqlSchemas, err := pg.DiscoverSchema(ctx)
+	if err != nil || len(sqlSchemas) != 1 || sqlSchemas[0].Name != "patients" {
+		t.Fatalf("unexpected SQL schema: %+v err=%v", sqlSchemas, err)
+	}
+	events, err := pg.TrackChanges(ctx, "patients", "2026-11-22T00:00:00Z")
+	if err != nil || len(events) != 1 || events[0].RecordID != "1" {
+		t.Fatalf("unexpected SQL TrackChanges: %+v err=%v", events, err)
+	}
+
+	// Multi-page StreamRecords
+	pagedExec := &mockSQLExec{
+		pages: map[int][]map[string]any{
+			0: {{"id": "1"}, {"id": "2"}},
+			1: {{"id": "3"}},
+		},
+	}
+	pagedConn := sqlconn.NewConnector(sqlconn.DialectPostgres, "public", pagedExec)
+	ch, errs := pagedConn.StreamRecords(ctx, "patients", sources.QueryOptions{Limit: 2})
+	count := 0
+	for range ch {
+		count++
+	}
+	if err := <-errs; err != nil || count != 3 {
+		t.Fatalf("expected 3 streamed SQL rows across 2 pages, got %d err=%v", count, err)
+	}
+}
+
+func TestNoSQLConnector(t *testing.T) {
+	ctx := context.Background()
+	mem := nosql.NewMemoryDocumentStore()
+	mem.Insert("patients",
+		map[string]any{"_id": "P10023", "full_name": "Jane Wanjiku", "gender": "female", "updated_at": "2026-11-23T08:00:00Z"},
+		map[string]any{"_id": "P10024", "full_name": "John Kamau", "gender": "male", "updated_at": "2026-11-23T07:00:00Z"},
+	)
+	mongo := nosql.NewConnector("mongodb", mem)
+	if mongo.Name() != "nosql:mongodb" {
+		t.Fatalf("unexpected connector name: %s", mongo.Name())
+	}
+	if err := mongo.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	schemas, err := mongo.DiscoverSchema(ctx)
+	if err != nil || len(schemas) != 1 || schemas[0].Name != "patients" {
+		t.Fatalf("unexpected NoSQL schemas: %+v err=%v", schemas, err)
+	}
+	docs, err := mongo.FetchRecords(ctx, "patients", sources.QueryOptions{Filters: map[string]any{"gender": "female"}, Limit: 5})
+	if err != nil || len(docs) != 1 || docs[0]["_id"] != "P10023" {
+		t.Fatalf("unexpected NoSQL docs: %+v err=%v", docs, err)
+	}
+	ch, errs := mongo.StreamRecords(ctx, "patients", sources.QueryOptions{})
+	n := 0
+	for range ch {
+		n++
+	}
+	if err := <-errs; err != nil || n != 2 {
+		t.Fatalf("expected 2 streamed NoSQL docs, got %d err=%v", n, err)
+	}
+	events, err := mongo.TrackChanges(ctx, "patients", "2026-11-23T07:30:00Z")
+	if err != nil || len(events) != 1 || events[0].RecordID != "P10023" {
+		t.Fatalf("unexpected NoSQL changes: %+v err=%v", events, err)
+	}
+}
+
+func TestRealSQLiteEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/test.db"
+
+	db, err := stdsql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("stdsql.Open sqlite failed: %v", err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE patients (
+			id TEXT PRIMARY KEY,
+			patient_id TEXT NOT NULL,
+			full_name TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		INSERT INTO patients (id, patient_id, full_name, updated_at) VALUES
+			('1', 'P10023', 'Jane Wanjiku', '2026-11-23T08:00:00Z'),
+			('2', 'P10024', 'John Kamau', '2026-11-23T09:00:00Z');
+	`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := sqlconn.Open(sqlconn.DialectSQLite, dbPath, "")
+	if err != nil {
+		t.Fatalf("sqlconn.Open sqlite failed: %v", err)
+	}
+	defer conn.Close()
+
+	schemas, err := conn.DiscoverSchema(ctx)
+	if err != nil || len(schemas) != 1 || schemas[0].Name != "patients" || len(schemas[0].Columns) != 4 {
+		t.Fatalf("unexpected SQLite schema: %+v err=%v", schemas, err)
+	}
+	rows, err := conn.FetchRecords(ctx, "patients", sources.QueryOptions{
+		Filters: map[string]any{"patient_id": "P10023"},
+		OrderBy: "id",
+	})
+	if err != nil || len(rows) != 1 || rows[0]["full_name"] != "Jane Wanjiku" {
+		t.Fatalf("unexpected SQLite FetchRecords: %+v err=%v", rows, err)
+	}
+	ch, errs := conn.StreamRecords(ctx, "patients", sources.QueryOptions{Limit: 1, OrderBy: "id"})
+	streamed := 0
+	for range ch {
+		streamed++
+	}
+	if err := <-errs; err != nil || streamed != 2 {
+		t.Fatalf("expected 2 streamed SQLite rows, got %d err=%v", streamed, err)
+	}
+	events, err := conn.TrackChanges(ctx, "patients", "2026-11-23T08:30:00Z")
+	if err != nil || len(events) != 1 || events[0].RecordID != "2" {
+		t.Fatalf("unexpected SQLite TrackChanges: %+v err=%v", events, err)
+	}
+}

@@ -1,0 +1,18 @@
+name: ems_incident_encounter
+guide: ems
+version: "1.0.0"
+resource: Encounter
+profile: em-incident-encounter
+id_field: incident_id
+defaults:
+  status: in-progress
+  class:
+    system: http://terminology.hl7.org/CodeSystem/v3-ActCode
+    code: EMER
+fields:
+  incident_id:
+    target: id
+  patient_id:
+    target: subject
+    transform: reference
+    reference_resource: Patient

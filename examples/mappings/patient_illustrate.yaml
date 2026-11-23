@@ -1,0 +1,14 @@
+name: patient_illustrate
+guide: core
+resource: Patient
+profile: kenya-core-patient
+fields:
+  patient_id:
+    target: identifier[0].value
+  full_name:
+    target: name[0].text
+  birth_date:
+    target: birthDate
+    transform: date
+  gender:
+    target: gender

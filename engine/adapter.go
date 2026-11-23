@@ -1,0 +1,371 @@
+// Package engine provides the core FHIRAdapter orchestrating Mode A (pure
+// in-memory/JSON bidirectional transformation, validation, Bundle composition,
+// StructureMap export, and guide upgrade impact analysis) and Mode B (managed
+// ingestion via sources.Connector and HIE/SHA submission via exchange.Client).
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/kenya-fhir/kenya-fhir/exchange"
+	"github.com/kenya-fhir/kenya-fhir/mapping"
+	"github.com/kenya-fhir/kenya-fhir/profiles"
+	"github.com/kenya-fhir/kenya-fhir/sources"
+	"github.com/kenya-fhir/kenya-fhir/terminology"
+	"github.com/kenya-fhir/kenya-fhir/validation"
+)
+
+// Config configures a FHIRAdapter instance.
+// Mode A requires only Guide/Version/Mappings; Mode B optionally adds SourceConnector and ExchangeClient.
+type Config struct {
+	Guide            profiles.GuideID
+	Version          string
+	MappingsDir      string
+	StrictValidation bool
+	SourceConnector  sources.Connector
+	ExchangeClient   *exchange.Client
+}
+
+// TransformResult holds the generated FHIR resource, formatted JSON, and validation outcome.
+type TransformResult struct {
+	Resource   map[string]any              `json:"resource"`
+	JSON       []byte                      `json:"-"`
+	Validation validation.ValidationResult `json:"validation"`
+}
+
+// BundleOptions configures FHIR Bundle composition.
+type BundleOptions struct {
+	Type        string // transaction, document, message, collection, batch
+	BundleID    string
+	UseUUIDs    bool
+	Timestamp   string
+	ResolveRefs bool
+}
+
+// BundleItem defines a source record or pre-built FHIR resource to include in a Bundle.
+type BundleItem struct {
+	MappingName string
+	Record      map[string]any
+	Resource    map[string]any
+	Method      string // POST or PUT for transaction/batch
+}
+
+// UpgradeImpact flags a mapping whose target paths or constraints are affected by a new IG profile version.
+type UpgradeImpact struct {
+	MappingName string                   `json:"mapping_name"`
+	ProfileID   string                   `json:"profile_id"`
+	Changes     []profiles.ProfileChange `json:"changes"`
+}
+
+// FHIRAdapter is the primary entry point for Mode A (pure transformation) and Mode B (managed integration).
+type FHIRAdapter struct {
+	cfg         Config
+	profiles    *profiles.Registry
+	terminology *terminology.Registry
+	mapper      *mapping.Engine
+	validator   *validation.Validator
+}
+
+// NewAdapter constructs a FHIRAdapter for a given Kenya DHA guide and optional mappings directory.
+func NewAdapter(cfg Config) (*FHIRAdapter, error) {
+	if cfg.Guide == "" {
+		cfg.Guide = profiles.GuideCore
+	}
+	profReg := profiles.NewRegistry()
+	termReg := terminology.NewRegistry()
+	mapper := mapping.NewEngine(profReg, termReg)
+	validator := validation.NewValidator(profReg, termReg)
+
+	if cfg.MappingsDir != "" {
+		if err := mapper.LoadDir(cfg.MappingsDir); err != nil {
+			return nil, err
+		}
+	}
+
+	return &FHIRAdapter{
+		cfg:         cfg,
+		profiles:    profReg,
+		terminology: termReg,
+		mapper:      mapper,
+		validator:   validator,
+	}, nil
+}
+
+// Profiles returns the underlying DHA profile registry.
+func (a *FHIRAdapter) Profiles() *profiles.Registry { return a.profiles }
+
+// Terminology returns the underlying terminology registry.
+func (a *FHIRAdapter) Terminology() *terminology.Registry { return a.terminology }
+
+// Mapper returns the underlying declarative mapping engine.
+func (a *FHIRAdapter) Mapper() *mapping.Engine { return a.mapper }
+
+// Validator returns the conformance validator.
+func (a *FHIRAdapter) Validator() *validation.Validator { return a.validator }
+
+// SourceConnector returns the configured Mode B SourceConnector, or nil in Mode A.
+func (a *FHIRAdapter) SourceConnector() sources.Connector { return a.cfg.SourceConnector }
+
+// RegisterMapping registers a mapping specification from YAML or JSON bytes.
+func (a *FHIRAdapter) RegisterMapping(raw []byte) (*mapping.MappingSpec, error) {
+	spec, err := mapping.ParseMapping(raw)
+	if err != nil {
+		return nil, err
+	}
+	a.mapper.RegisterSpec(spec)
+	return spec, nil
+}
+
+// ToFHIR executes Mode A transformation from an arbitrary application record to a validated FHIR R4 resource.
+func (a *FHIRAdapter) ToFHIR(mappingName string, record map[string]any) (*TransformResult, error) {
+	res, err := a.mapper.ToFHIR(mappingName, record)
+	if err != nil {
+		return nil, err
+	}
+	spec, _ := a.mapper.GetSpec(mappingName)
+	guide := a.cfg.Guide
+	ver := a.cfg.Version
+	profHint := ""
+	if spec != nil {
+		if spec.Guide != "" {
+			guide = spec.Guide
+		}
+		if spec.Version != "" {
+			ver = spec.Version
+		}
+		profHint = spec.Profile
+	}
+
+	valRes := a.validator.ValidateResource(guide, ver, profHint, res)
+	if a.cfg.StrictValidation && !valRes.Valid {
+		errMsg := "validation failed"
+		for _, iss := range valRes.Issues {
+			if iss.Severity == validation.SeverityError {
+				errMsg = iss.Message
+				break
+			}
+		}
+		return &TransformResult{Resource: res, Validation: valRes},
+			fmt.Errorf("strict validation failed with %d error(s): %s", valRes.ErrorCount(), errMsg)
+	}
+	jsonBytes, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return &TransformResult{
+		Resource:   res,
+		JSON:       jsonBytes,
+		Validation: valRes,
+	}, nil
+}
+
+// FromFHIR converts an incoming FHIR R4 resource (map, []byte, or JSON string) back to the application's schema.
+func (a *FHIRAdapter) FromFHIR(mappingName string, fhirInput any) (map[string]any, error) {
+	var resMap map[string]any
+	switch v := fhirInput.(type) {
+	case map[string]any:
+		resMap = v
+	case []byte:
+		if err := json.Unmarshal(v, &resMap); err != nil {
+			return nil, fmt.Errorf("parsing FHIR JSON: %w", err)
+		}
+	case string:
+		if err := json.Unmarshal([]byte(v), &resMap); err != nil {
+			return nil, fmt.Errorf("parsing FHIR JSON: %w", err)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported FHIR input type %T", fhirInput)
+	}
+	return a.mapper.FromFHIR(mappingName, resMap)
+}
+
+// Validate validates a FHIR resource or Bundle against the adapter's configured guide.
+func (a *FHIRAdapter) Validate(resource map[string]any, profileHint string) validation.ValidationResult {
+	if resource != nil && resource["resourceType"] == "Bundle" {
+		return a.validator.ValidateBundle(a.cfg.Guide, a.cfg.Version, resource)
+	}
+	return a.validator.ValidateResource(a.cfg.Guide, a.cfg.Version, profileHint, resource)
+}
+
+// ComposeBundle transforms a list of items, resolves intra-bundle references, builds a FHIR Bundle, and validates it.
+func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map[string]any, validation.ValidationResult, error) {
+	if opts.Type == "" {
+		opts.Type = "transaction"
+	}
+	if opts.Timestamp == "" {
+		opts.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	}
+
+	built := make([]map[string]any, 0, len(items))
+	fullURLByLogical := make(map[string]string)
+
+	for idx, item := range items {
+		var res map[string]any
+		if item.Resource != nil {
+			res = item.Resource
+		} else if item.MappingName != "" {
+			tr, err := a.ToFHIR(item.MappingName, item.Record)
+			if err != nil {
+				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d (%s): %w", idx, item.MappingName, err)
+			}
+			res = tr.Resource
+		} else {
+			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d must provide Resource or MappingName", idx)
+		}
+		rt, _ := res["resourceType"].(string)
+		id, _ := res["id"].(string)
+		fullURL := fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", idx+1)
+		if !opts.UseUUIDs && rt != "" && id != "" {
+			fullURL = rt + "/" + id
+		}
+		if rt != "" && id != "" {
+			fullURLByLogical[rt+"/"+id] = fullURL
+		}
+		built = append(built, res)
+	}
+
+	if opts.ResolveRefs {
+		for _, res := range built {
+			rewriteReferences(res, fullURLByLogical)
+		}
+	}
+
+	entries := make([]any, 0, len(built))
+	for idx, res := range built {
+		rt, _ := res["resourceType"].(string)
+		id, _ := res["id"].(string)
+		fullURL := fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", idx+1)
+		if !opts.UseUUIDs && rt != "" && id != "" {
+			fullURL = rt + "/" + id
+		}
+
+		entry := map[string]any{
+			"fullUrl":  fullURL,
+			"resource": res,
+		}
+		if opts.Type == "transaction" || opts.Type == "batch" {
+			method := items[idx].Method
+			url := rt
+			if method == "" {
+				if id != "" {
+					method = "PUT"
+					url = rt + "/" + id
+				} else {
+					method = "POST"
+				}
+			}
+			entry["request"] = map[string]any{
+				"method": method,
+				"url":    url,
+			}
+		}
+		entries = append(entries, entry)
+	}
+
+	bundle := map[string]any{
+		"resourceType": "Bundle",
+		"type":         opts.Type,
+		"timestamp":    opts.Timestamp,
+		"entry":        entries,
+	}
+	if opts.BundleID != "" {
+		bundle["id"] = opts.BundleID
+	}
+
+	valRes := a.validator.ValidateBundle(a.cfg.Guide, a.cfg.Version, bundle)
+	return bundle, valRes, nil
+}
+
+// ExportStructureMap exports a registered mapping to an HL7 FHIR R4 StructureMap resource.
+func (a *FHIRAdapter) ExportStructureMap(mappingName string) (map[string]any, error) {
+	spec, ok := a.mapper.GetSpec(mappingName)
+	if !ok {
+		return nil, fmt.Errorf("mapping %q not registered", mappingName)
+	}
+	prof, _, _ := a.profiles.ResolveProfile(spec.Guide, spec.Version, spec.Profile)
+	return mapping.ExportStructureMap(spec, prof), nil
+}
+
+// CheckGuideUpgrade detects profile changes when upgrading a DHA guide and flags affected mappings.
+func (a *FHIRAdapter) CheckGuideUpgrade(newProfile *profiles.ProfileDefinition) []UpgradeImpact {
+	if newProfile == nil {
+		return nil
+	}
+	oldProf, _, err := a.profiles.ResolveProfile(newProfile.Guide, "", newProfile.ID)
+	if err != nil {
+		return nil
+	}
+	changes := profiles.DiffProfiles(oldProf, newProfile)
+	if len(changes) == 0 {
+		return nil
+	}
+
+	var impacts []UpgradeImpact
+	for _, spec := range a.mapper.ListSpecs() {
+		if spec.Guide == newProfile.Guide && (spec.Profile == newProfile.ID || strings.EqualFold(spec.Resource, newProfile.ResourceType)) {
+			impacts = append(impacts, UpgradeImpact{
+				MappingName: spec.Name,
+				ProfileID:   newProfile.ID,
+				Changes:     changes,
+			})
+		}
+	}
+	return impacts
+}
+
+// FetchAndTransform executes Mode B managed ingestion from the configured SourceConnector.
+func (a *FHIRAdapter) FetchAndTransform(ctx context.Context, mappingName, collection string, opts sources.QueryOptions) ([]*TransformResult, error) {
+	if a.cfg.SourceConnector == nil {
+		return nil, fmt.Errorf("Mode B FetchAndTransform requires SourceConnector to be configured")
+	}
+	if err := a.cfg.SourceConnector.Connect(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := a.cfg.SourceConnector.FetchRecords(ctx, collection, opts)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]*TransformResult, 0, len(rows))
+	for _, row := range rows {
+		tr, err := a.ToFHIR(mappingName, row)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, tr)
+	}
+	return results, nil
+}
+
+// ExchangeBundle submits a validated FHIR Bundle to HIE/SHA via the configured ExchangeClient.
+func (a *FHIRAdapter) ExchangeBundle(ctx context.Context, bundle map[string]any) (*exchange.ExchangeResponse, error) {
+	if a.cfg.ExchangeClient == nil {
+		return nil, fmt.Errorf("ExchangeBundle requires ExchangeClient to be configured")
+	}
+	valRes := a.Validate(bundle, "")
+	if !valRes.Valid {
+		return nil, fmt.Errorf("refusing to exchange invalid Bundle (%d errors)", valRes.ErrorCount())
+	}
+	return a.cfg.ExchangeClient.SubmitBundle(ctx, bundle)
+}
+
+func rewriteReferences(node any, mappingTable map[string]string) {
+	switch v := node.(type) {
+	case map[string]any:
+		if ref, ok := v["reference"].(string); ok {
+			if replacement, found := mappingTable[ref]; found {
+				v["reference"] = replacement
+			}
+		}
+		for _, child := range v {
+			rewriteReferences(child, mappingTable)
+		}
+	case []any:
+		for _, item := range v {
+			rewriteReferences(item, mappingTable)
+		}
+	}
+}

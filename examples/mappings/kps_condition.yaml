@@ -1,0 +1,17 @@
+name: kps_condition
+guide: kps
+version: "0.1.0"
+resource: Condition
+profile: ke-kps-condition
+id_field: condition_id
+fields:
+  condition_id:
+    target: id
+  patient_id:
+    target: subject
+    transform: reference
+    reference_resource: Patient
+  icd10_code:
+    target: code
+    transform: codeable_concept
+    system: http://hl7.org/fhir/sid/icd-10

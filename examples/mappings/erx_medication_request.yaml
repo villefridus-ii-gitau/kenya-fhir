@@ -1,0 +1,20 @@
+name: erx_medication_request
+guide: erx
+version: "0.1.0"
+resource: MedicationRequest
+profile: ke-medication-request
+id_field: rx_id
+defaults:
+  status: active
+  intent: order
+fields:
+  rx_id:
+    target: id
+  patient_id:
+    target: subject
+    transform: reference
+    reference_resource: Patient
+  medication_code:
+    target: medicationCodeableConcept
+    transform: codeable_concept
+    system: https://fhir.dha.go.ke/terminology/CodeSystem/kenya-medications

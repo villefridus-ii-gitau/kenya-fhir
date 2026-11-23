@@ -1,0 +1,38 @@
+name: kenya_hospital_custom
+prefix: /hospital
+description: Custom hospital-mounted domain routes mapped to official Kenya DHA FHIR profiles
+routes:
+  - id: hospital.patients.ingest
+    method: POST
+    path: /patients/ingest
+    guide: core
+    version: "1.0.0"
+    profile: kenya-core-patient
+    mapping: patient_mapping
+    mode: to-fhir
+    source_table: patients
+    expected_resource: Patient
+    description: Ingest a hospital patient row into Kenya Core Patient FHIR R4 JSON
+
+  - id: hospital.patients.reverse
+    method: POST
+    path: /patients/reverse
+    guide: core
+    version: "1.0.0"
+    profile: kenya-core-patient
+    mapping: patient_mapping
+    mode: from-fhir
+    expected_resource: Patient
+    description: Reverse-map a Kenya Core Patient resource back into hospital columns
+
+  - id: hospital.claims.submit
+    method: POST
+    path: /claims/submit
+    guide: eclaims
+    version: "0.1.0"
+    profile: ke-eclaims-claim
+    mapping: eclaims_claim
+    mode: to-fhir
+    source_table: claims
+    expected_resource: Claim
+    description: Transform a billing row into a Kenya eClaims Claim

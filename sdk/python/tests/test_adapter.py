@@ -1,0 +1,195 @@
+import builtins
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+from kenya_fhir import FHIRAdapter, PREDEFINED_ROUTES
+from kenya_fhir.adapter import _parse_simple_yaml
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+MAPPINGS_DIR = REPO_ROOT / "examples" / "mappings"
+DATA_DIR = REPO_ROOT / "examples" / "data"
+
+
+class TestPythonFHIRAdapter(unittest.TestCase):
+    def test_round_trip_patient_mapping(self):
+        adapter = FHIRAdapter(
+            guide="core",
+            version="1.0.0",
+            mappings=str(MAPPINGS_DIR),
+            strict=True,
+        )
+
+        patient = {
+            "patient_id": "P10023",
+            "phone": "0712345678",
+            "full_name": "Jane Wanjiku",
+            "birth_date": "1995-06-10",
+            "gender": "F",
+        }
+
+        fhir_res = adapter.to_fhir("patient_mapping", patient)
+        self.assertEqual(fhir_res["resourceType"], "Patient")
+        self.assertEqual(fhir_res["id"], "P10023")
+        self.assertEqual(fhir_res["gender"], "female")
+        self.assertEqual(fhir_res["name"][0]["family"], "Wanjiku")
+        self.assertEqual(fhir_res["name"][0]["given"], ["Jane"])
+        self.assertEqual(fhir_res["identifier"][1]["value"], "+254712345678")
+
+        vr = adapter.validate(fhir_res)
+        self.assertTrue(vr.valid, vr.errors)
+
+        back = adapter.from_fhir("patient_mapping", fhir_res)
+        self.assertEqual(back["patient_id"], "P10023")
+        self.assertEqual(back["full_name"], "Jane Wanjiku")
+        self.assertEqual(back["birth_date"], "1995-06-10")
+        self.assertEqual(back["gender"], "female")
+
+    def test_all_six_guides_and_validation_fixtures(self):
+        cases = [
+            ("eclaims", "0.1.0", "eclaims_claim", "eclaims_claim.json", "Claim"),
+            ("kps", "0.1.0", "kps_condition", "kps_condition.json", "Condition"),
+            ("erx", "0.1.0", "erx_medication_request", "erx_medication_request.json", "MedicationRequest"),
+            ("ems", "1.0.0", "ems_incident_encounter", "ems_incident_encounter.json", "Encounter"),
+            ("nccp", "1.0.0", "nccp_oncology_claim", "nccp_oncology_claim.json", "Claim"),
+        ]
+        for guide, ver, mapping_name, data_file, expected_rt in cases:
+            adapter = FHIRAdapter(guide=guide, version=ver, mappings=str(MAPPINGS_DIR), strict=True)
+            rec = json.loads((DATA_DIR / data_file).read_text(encoding="utf-8"))
+            res = adapter.to_fhir(mapping_name, rec)
+            self.assertEqual(res["resourceType"], expected_rt)
+            vr = adapter.validate(res)
+            self.assertTrue(vr.valid, f"{guide}/{mapping_name} failed: {vr.errors}")
+            back = adapter.from_fhir(mapping_name, res)
+            self.assertTrue(back)
+
+        # Verify valid/invalid Patient fixtures and Transaction Bundle fixture
+        core = FHIRAdapter(guide="core", version="1.0.0")
+        valid_pt = json.loads((DATA_DIR / "valid_patient_fhir.json").read_text(encoding="utf-8"))
+        invalid_pt = json.loads((DATA_DIR / "invalid_patient_fhir.json").read_text(encoding="utf-8"))
+        bundle = json.loads((DATA_DIR / "valid_transaction_bundle.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(core.validate(valid_pt, profile="kenya-core-patient").valid)
+        self.assertFalse(core.validate(invalid_pt, profile="kenya-core-patient").valid)
+        self.assertTrue(core.validate(bundle).valid)
+
+    def test_strict_validation_and_unmapped_concept_map_raise(self):
+        adapter = FHIRAdapter(guide="core", version="1.0.0", mappings=str(MAPPINGS_DIR), strict=True)
+        with self.assertRaises(ValueError):
+            adapter.to_fhir("patient_illustrate", {
+                "patient_id": "P10023",
+                "full_name": "Jane Wanjiku",
+                "birth_date": "1995-06-10",
+                "gender": "female",
+            })
+
+        adapter.register_concept_map("clinic-dx", {"MAL01": {"system": "http://hl7.org/fhir/sid/icd-10", "code": "B50.9"}})
+        adapter.register_mapping({
+            "name": "dx_map",
+            "guide": "kps",
+            "resource": "Condition",
+            "fields": {
+                "patient_id": {"target": "subject", "transform": "reference", "reference_resource": "Patient"},
+                "dx": {"target": "code", "transform": "codeable_concept", "concept_map": "clinic-dx"},
+            },
+        })
+        with self.assertRaises(ValueError):
+            adapter.to_fhir("dx_map", {"patient_id": "P1", "dx": "UNDOCUMENTED"})
+
+    def test_fallback_yaml_parser_matches_pyyaml(self):
+        try:
+            import yaml  # type: ignore
+        except ImportError:
+            self.skipTest("PyYAML not installed for cross-check")
+
+        real_import = builtins.__import__
+
+        def block_yaml(name, *args, **kwargs):
+            if name == "yaml":
+                raise ImportError("blocked for fallback parser test")
+            return real_import(name, *args, **kwargs)
+
+        for path in sorted(MAPPINGS_DIR.glob("*.yaml")):
+            text = path.read_text(encoding="utf-8")
+            expected = yaml.safe_load(text)
+            builtins.__import__ = block_yaml
+            try:
+                actual = _parse_simple_yaml(text)
+            finally:
+                builtins.__import__ = real_import
+            self.assertEqual(actual, expected, f"Fallback YAML mismatch on {path.name}")
+
+    def test_remote_engine_url_mode(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                if self.path == "/v1/transform/to-fhir":
+                    payload = {"resource": {"resourceType": "Patient", "id": "REMOTE-1"}}
+                elif self.path == "/v1/transform/from-fhir":
+                    payload = {"data": {"patient_id": "REMOTE-1"}}
+                elif self.path == "/v1/validate":
+                    payload = {"valid": True, "guide": "core", "guide_version": "1.0.0", "guide_status": "active", "issues": []}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                return
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            remote = FHIRAdapter(guide="core", engine_url=f"http://127.0.0.1:{srv.server_port}")
+            res = remote.to_fhir("patient_mapping", {"patient_id": "REMOTE-1"})
+            self.assertEqual(res["id"], "REMOTE-1")
+            back = remote.from_fhir("patient_mapping", res)
+            self.assertEqual(back["patient_id"], "REMOTE-1")
+            vr = remote.validate(res)
+            self.assertTrue(vr.valid)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_predefined_routes_and_verification(self):
+        self.assertEqual(PREDEFINED_ROUTES["core.patient.to_fhir"], "/v1/core/patients")
+        adapter = FHIRAdapter(guide="core", version="1.0.0", mappings=str(MAPPINGS_DIR))
+
+        routes_info = adapter.list_routes()
+        self.assertIn("core.patient.to_fhir", routes_info["predefined"])
+
+        resp = adapter.call_route("core.patient.to_fhir", {
+            "patient_id": "P10023",
+            "full_name": "Jane Wanjiku",
+            "birth_date": "1995-06-10",
+            "gender": "female",
+        })
+        self.assertTrue(resp["validation"]["valid"])
+        self.assertEqual(resp["resource"]["resourceType"], "Patient")
+
+        report = adapter.run_verification({
+            "name": "python-inline-verify",
+            "cases": [{
+                "name": "valid patient",
+                "route_id": "core.patient.to_fhir",
+                "records": [{"patient_id": "P10023", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"}],
+                "expect": {"fhir_valid": True, "resource_type": "Patient"},
+            }],
+        })
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["passed_records"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

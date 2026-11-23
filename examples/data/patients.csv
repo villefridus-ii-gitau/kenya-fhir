@@ -1,0 +1,3 @@
+patient_id,full_name,birth_date,gender,phone,national_id,updated_at
+P10023,Jane Wanjiku,1995-06-10,female,0712345678,32109876,2026-11-23T08:00:00Z
+P10024,John Kamau,1988-01-05,male,0722111222,28901234,2026-11-23T09:30:00Z

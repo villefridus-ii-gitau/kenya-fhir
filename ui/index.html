@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kenya FHIR Integration SDK — Studio</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --accent: #10b981; --warn: #f59e0b; --err: #ef4444; --text: #f8fafc; --muted: #94a3b8; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 24px; }
+    h1 { margin: 0 0 6px; font-size: 1.5rem; }
+    h3 { margin-top: 0; }
+    .sub { color: var(--muted); margin-bottom: 20px; font-size: 0.9rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; margin-right: 6px; }
+    .active { background: rgba(16,185,129,0.2); color: #34d399; }
+    .draft { background: rgba(245,158,11,0.2); color: #fbbf24; }
+    .ci { background: rgba(59,130,246,0.2); color: #93c5fd; }
+    textarea, select, input { width: 100%; box-sizing: border-box; background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-family: ui-monospace, monospace; font-size: 0.85rem; margin-top: 6px; }
+    button { background: var(--accent); color: #052e16; border: none; border-radius: 6px; padding: 9px 16px; font-weight: 700; cursor: pointer; margin-top: 10px; margin-right: 8px; }
+    button.secondary { background: #334155; color: var(--text); }
+    pre { background: #0b1220; border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow: auto; max-height: 360px; font-size: 0.8rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8rem; margin-top: 8px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <h1>Kenya FHIR Integration SDK — Studio</h1>
+  <p class="sub">Database-agnostic bidirectional FHIR R4 transformation, predefined routes, &amp; expectation verifier across all six Kenya DHA Implementation Guides.</p>
+
+  <div id="guides" class="grid"></div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Transform &amp; Validate Sample Record</h3>
+      <label>Mapping Name</label>
+      <select id="mappingSelect"></select>
+      <label style="display:block;margin-top:10px;">Source Application JSON</label>
+      <textarea id="sourceJson" rows="7">{
+  "patient_id": "P10023",
+  "full_name": "Jane Wanjiku",
+  "birth_date": "1995-06-10",
+  "gender": "female"
+}</textarea>
+      <button onclick="runTransform()">Transform to FHIR R4 &amp; Validate</button>
+    </div>
+    <div class="card">
+      <h3>FHIR R4 Output &amp; Validation Report</h3>
+      <pre id="outputPre">Click "Transform to FHIR R4 &amp; Validate" to preview...</pre>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Predefined Kenya DHA Routes</h3>
+      <p style="font-size:0.85rem;color:#94a3b8;">Import predefined guide routes to avoid mistyping paths, methods, profiles, or mappings.</p>
+      <button class="secondary" onclick="importAllRoutes()">Import All Predefined Routes</button>
+      <div id="routesContainer"></div>
+    </div>
+    <div class="card">
+      <h3>Verify User Data Against Route</h3>
+      <label>Target Predefined Route</label>
+      <select id="routeSelect"></select>
+      <label style="display:block;margin-top:10px;">Sample Records (JSON Array)</label>
+      <textarea id="verifyRecordsJson" rows="6">[
+  {"patient_id": "P10023", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"},
+  {"patient_id": "P10099", "full_name": "BadRow", "birth_date": "2026-02-30", "gender": "F"}
+]</textarea>
+      <button onclick="runVerify()">Run Route Verification</button>
+      <pre id="verifyPre" style="margin-top:10px;">Select a route and click "Run Route Verification"...</pre>
+    </div>
+  </div>
+
+  <script>
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    async function loadRoutes() {
+      const rRes = await fetch('/v1/routes').then(r => r.json());
+      const imported = rRes.imported || [];
+      const container = document.getElementById('routesContainer');
+      if (imported.length === 0) {
+        container.innerHTML = '<p style="font-size:0.8rem;color:#94a3b8;margin-top:10px;">No domain routes imported yet. Click "Import All Predefined Routes".</p>';
+      } else {
+        container.innerHTML = '<table><thead><tr><th>ID</th><th>Route</th><th>Mapping</th></tr></thead><tbody>' +
+          imported.map(rt => `<tr><td><code>${escapeHtml(rt.id)}</code></td><td><code>${escapeHtml(rt.method)} ${escapeHtml(rt.path)}</code></td><td>${escapeHtml(rt.mapping || rt.profile)}</td></tr>`).join('') +
+          '</tbody></table>';
+      }
+      const rSel = document.getElementById('routeSelect');
+      rSel.innerHTML = imported.map(rt => `<option value="${escapeHtml(rt.id)}">${escapeHtml(rt.id)} (${escapeHtml(rt.method)} ${escapeHtml(rt.path)})</option>`).join('');
+    }
+
+    async function importAllRoutes() {
+      await fetch('/v1/routes/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pack: 'all' })
+      });
+      await loadRoutes();
+    }
+
+    async function init() {
+      const gRes = await fetch('/v1/guides').then(r => r.json());
+      const guidesEl = document.getElementById('guides');
+      guidesEl.innerHTML = (gRes.guides || []).map(g => `
+        <div class="card">
+          <strong>${escapeHtml(g.title)}</strong>
+          <div style="margin:6px 0;">
+            <span class="badge ${g.status === 'active' ? 'active' : 'draft'}">${escapeHtml(g.status)} v${escapeHtml(g.version)}</span>
+            <span class="badge ci">${escapeHtml(g.build_maturity)}</span>
+          </div>
+          <div style="font-size:0.8rem;color:#94a3b8;">pkg: <code>${escapeHtml(g.package_name)}</code><br/>canonical: <code>${escapeHtml(g.canonical_url)}</code></div>
+        </div>
+      `).join('');
+
+      const mRes = await fetch('/v1/mappings').then(r => r.json());
+      const sel = document.getElementById('mappingSelect');
+      sel.innerHTML = (mRes.mappings || []).map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.guide)}: ${escapeHtml(m.profile || m.resource)})</option>`).join('');
+
+      await loadRoutes();
+    }
+
+    async function runTransform() {
+      const mapping = document.getElementById('mappingSelect').value;
+      const record = JSON.parse(document.getElementById('sourceJson').value);
+      const res = await fetch('/v1/transform/to-fhir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mapping, record })
+      }).then(r => r.json());
+      document.getElementById('outputPre').textContent = JSON.stringify(res, null, 2);
+    }
+
+    async function runVerify() {
+      const routeId = document.getElementById('routeSelect').value;
+      const records = JSON.parse(document.getElementById('verifyRecordsJson').value);
+      const suite = {
+        name: 'studio-verify',
+        cases: [{ name: routeId, route_id: routeId, records: records, expect: { status_code: 200, fhir_valid: true } }]
+      };
+      const res = await fetch('/v1/verify/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(suite)
+      }).then(r => r.json());
+      document.getElementById('verifyPre').textContent = JSON.stringify(res, null, 2);
+    }
+
+    init();
+  </script>
+</body>
+</html>

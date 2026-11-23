@@ -1,0 +1,6 @@
+{
+  "name": "@kenya-fhir/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK client for the Kenya DHA FHIR R4 Transformation Engine",
+  "main": "index.ts"
+}

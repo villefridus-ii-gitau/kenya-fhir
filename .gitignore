@@ -1,0 +1,6 @@
+bin/
+.dha-cache/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/

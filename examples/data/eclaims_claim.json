@@ -1,0 +1,9 @@
+{
+  "claim_id": "CLM-101",
+  "patient_id": "P10023",
+  "provider_mfl": "13080",
+  "claim_type": "inpatient",
+  "created_at": "2026-11-23T10:00:00Z",
+  "coverage_id": "COV-55",
+  "total_kes": 45000
+}
