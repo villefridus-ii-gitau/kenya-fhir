@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+ "net/url"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -52,7 +53,7 @@ type Runner struct {
 // NewRunner creates a Runner with the given Options.
 func NewRunner(opts Options) *Runner {
 	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: 15 * time.Second}
+		opts.HTTPClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return &Runner{opts: opts}
 }
@@ -94,9 +95,7 @@ func (r *Runner) RunSuite(ctx context.Context, suite *VerifySuite) (*Verificatio
 		if r.opts.Handler == nil {
 			return nil, fmt.Errorf("verify Runner requires BaseURL or Handler")
 		}
-		srv := httptest.NewServer(r.opts.Handler)
-		defer srv.Close()
-		baseURL = srv.URL
+		baseURL = "http://localhost" // Handler requests are dispatched in process.
 	}
 
 	conn := r.opts.Connector
@@ -205,6 +204,14 @@ func (r *Runner) runCase(
 		return cr
 	}
 
+	if !strings.HasPrefix(path,"/") || strings.HasPrefix(path,"//") {
+		cr.Error = "verification path must start with a single slash"
+		return cr
+	}
+	if _, err := url.ParseRequestURI(path); err != nil {
+		cr.Error = "invalid verification path"
+		return cr
+	}
 	// Load input records (inline or from Mode B connector)
 	records := tc.Records
 	if len(records) == 0 {
@@ -570,13 +577,20 @@ func (r *Runner) doJSONRequest(ctx context.Context, method, url string, payload 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := r.opts.HTTPClient.Do(req)
-	if err != nil {
-		return 0, nil, "", err
+	var resp *http.Response
+	if r.opts.BaseURL == "" && r.opts.Handler != nil {
+		w := httptest.NewRecorder()
+		r.opts.Handler.ServeHTTP(w,req)
+		resp = w.Result()
+	} else {
+		resp, err = r.opts.HTTPClient.Do(req)
+		if err != nil { return 0, nil, "", err }
 	}
 	defer resp.Body.Close()
 
-	rawBytes, err := io.ReadAll(resp.Body)
+	const maxResponse = 4 << 20
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body,maxResponse+1))
+	if len(rawBytes) > maxResponse { return resp.StatusCode,nil,"",fmt.Errorf("verification response too large") }
 	if err != nil {
 		return resp.StatusCode, nil, "", err
 	}

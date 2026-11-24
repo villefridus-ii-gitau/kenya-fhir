@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+ "net/url"
+ "github.com/google/uuid"
 	"strings"
 	"time"
 
@@ -25,6 +27,7 @@ type Config struct {
 	Guide            profiles.GuideID
 	Version          string
 	MappingsDir      string
+	PackageCache string // Optional verified HL7 dependency cache.
 	StrictValidation bool
 	SourceConnector  sources.Connector
 	ExchangeClient   *exchange.Client
@@ -42,6 +45,7 @@ type BundleOptions struct {
 	Type        string // transaction, document, message, collection, batch
 	BundleID    string
 	UseUUIDs    bool
+	FullURLBase string // Absolute FHIR endpoint for logical fullUrls when UseUUIDs is false.
 	Timestamp   string
 	ResolveRefs bool
 }
@@ -76,9 +80,12 @@ func NewAdapter(cfg Config) (*FHIRAdapter, error) {
 		cfg.Guide = profiles.GuideCore
 	}
 	profReg := profiles.NewRegistry()
+	desc,err := profReg.ResolveGuide(string(cfg.Guide)); if err != nil { return nil,err }; cfg.Guide=desc.ID
+	if cfg.Version!="" && cfg.Version!=desc.Version { return nil,fmt.Errorf("guide version %q is not installed",cfg.Version) }
 	termReg := terminology.NewRegistry()
 	mapper := mapping.NewEngine(profReg, termReg)
 	validator := validation.NewValidator(profReg, termReg)
+	if cfg.PackageCache!="" { validator=validation.NewValidatorWithPackageCache(profReg,cfg.PackageCache) }
 
 	if cfg.MappingsDir != "" {
 		if err := mapper.LoadDir(cfg.MappingsDir); err != nil {
@@ -122,12 +129,18 @@ func (a *FHIRAdapter) RegisterMapping(raw []byte) (*mapping.MappingSpec, error) 
 
 // ToFHIR executes Mode A transformation from an arbitrary application record to a validated FHIR R4 resource.
 func (a *FHIRAdapter) ToFHIR(mappingName string, record map[string]any) (*TransformResult, error) {
-	res, err := a.mapper.ToFHIR(mappingName, record)
+	return a.ToFHIRContext(context.Background(),mappingName,record)
+}
+
+// ToFHIRContext transforms and validates a record within the caller's context.
+func (a *FHIRAdapter) ToFHIRContext(ctx context.Context, mappingName string, record map[string]any) (*TransformResult, error) {
+	spec,ok := a.mapper.GetSpec(mappingName)
+	if !ok { return nil,fmt.Errorf("mapping %q is not registered",mappingName) }
+	res, err := a.mapper.Transform(spec, record)
 	if err != nil {
 		return nil, err
 	}
-	spec, _ := a.mapper.GetSpec(mappingName)
-	guide := a.cfg.Guide
+		guide := a.cfg.Guide
 	ver := a.cfg.Version
 	profHint := ""
 	if spec != nil {
@@ -140,12 +153,13 @@ func (a *FHIRAdapter) ToFHIR(mappingName string, record map[string]any) (*Transf
 		profHint = spec.Profile
 	}
 
-	valRes := a.validator.ValidateResource(guide, ver, profHint, res)
+	valRes := a.validator.ValidateContext(ctx,guide, ver, profHint, res)
 	if a.cfg.StrictValidation && !valRes.Valid {
 		errMsg := "validation failed"
 		for _, iss := range valRes.Issues {
 			if iss.Severity == validation.SeverityError {
 				errMsg = iss.Message
+				if iss.Code == "REQUIRED_FIELD_MISSING" { errMsg = "mandatory field: "+iss.Message }
 				break
 			}
 		}
@@ -185,14 +199,16 @@ func (a *FHIRAdapter) FromFHIR(mappingName string, fhirInput any) (map[string]an
 
 // Validate validates a FHIR resource or Bundle against the adapter's configured guide.
 func (a *FHIRAdapter) Validate(resource map[string]any, profileHint string) validation.ValidationResult {
-	if resource != nil && resource["resourceType"] == "Bundle" {
-		return a.validator.ValidateBundle(a.cfg.Guide, a.cfg.Version, resource)
-	}
-	return a.validator.ValidateResource(a.cfg.Guide, a.cfg.Version, profileHint, resource)
+	return a.validator.ValidateContext(context.Background(),a.cfg.Guide,a.cfg.Version,profileHint,resource)
 }
 
 // ComposeBundle transforms a list of items, resolves intra-bundle references, builds a FHIR Bundle, and validates it.
 func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map[string]any, validation.ValidationResult, error) {
+	return a.ComposeBundleContext(context.Background(),opts,items)
+}
+
+// ComposeBundleContext builds and validates a Bundle within the caller's context.
+func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptions, items []BundleItem) (map[string]any, validation.ValidationResult, error) {
 	if opts.Type == "" {
 		opts.Type = "transaction"
 	}
@@ -200,6 +216,11 @@ func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map
 		opts.Timestamp = time.Now().UTC().Format(time.RFC3339)
 	}
 
+	if opts.FullURLBase!="" {
+		u,err:=url.Parse(opts.FullURLBase)
+		if err!=nil || u.Host=="" || (u.Scheme!="https" && u.Scheme!="http") || u.User!=nil || u.RawQuery!="" || u.Fragment!="" { return nil,validation.ValidationResult{},fmt.Errorf("invalid fullUrl base") }
+	}
+	fullURLs:=make([]string,len(items))
 	built := make([]map[string]any, 0, len(items))
 	fullURLByLogical := make(map[string]string)
 
@@ -207,8 +228,9 @@ func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map
 		var res map[string]any
 		if item.Resource != nil {
 			res = item.Resource
+			if opts.ResolveRefs { raw,err := json.Marshal(res); if err != nil {return nil,validation.ValidationResult{},err}; res=nil; if err=json.Unmarshal(raw,&res); err!=nil {return nil,validation.ValidationResult{},err} }
 		} else if item.MappingName != "" {
-			tr, err := a.ToFHIR(item.MappingName, item.Record)
+			tr, err := a.ToFHIRContext(ctx,item.MappingName, item.Record)
 			if err != nil {
 				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d (%s): %w", idx, item.MappingName, err)
 			}
@@ -218,10 +240,9 @@ func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map
 		}
 		rt, _ := res["resourceType"].(string)
 		id, _ := res["id"].(string)
-		fullURL := fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", idx+1)
-		if !opts.UseUUIDs && rt != "" && id != "" {
-			fullURL = rt + "/" + id
-		}
+		fullURL := "urn:uuid:"+uuid.NewString()
+		if !opts.UseUUIDs && opts.FullURLBase!="" && rt!="" && id!="" { fullURL = strings.TrimRight(opts.FullURLBase,"/")+"/"+rt+"/"+id }
+		fullURLs[idx]=fullURL
 		if rt != "" && id != "" {
 			fullURLByLogical[rt+"/"+id] = fullURL
 		}
@@ -238,10 +259,7 @@ func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map
 	for idx, res := range built {
 		rt, _ := res["resourceType"].(string)
 		id, _ := res["id"].(string)
-		fullURL := fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", idx+1)
-		if !opts.UseUUIDs && rt != "" && id != "" {
-			fullURL = rt + "/" + id
-		}
+		fullURL := fullURLs[idx]
 
 		entry := map[string]any{
 			"fullUrl":  fullURL,
@@ -258,6 +276,7 @@ func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map
 					method = "POST"
 				}
 			}
+			if method=="PUT" { if id=="" { return nil,validation.ValidationResult{},fmt.Errorf("PUT bundle item %d requires id",idx) }; url=rt+"/"+id }
 			entry["request"] = map[string]any{
 				"method": method,
 				"url":    url,
@@ -276,7 +295,7 @@ func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map
 		bundle["id"] = opts.BundleID
 	}
 
-	valRes := a.validator.ValidateBundle(a.cfg.Guide, a.cfg.Version, bundle)
+	valRes := a.validator.ValidateContext(ctx,a.cfg.Guide, a.cfg.Version,"", bundle)
 	return bundle, valRes, nil
 }
 
@@ -331,7 +350,7 @@ func (a *FHIRAdapter) FetchAndTransform(ctx context.Context, mappingName, collec
 	}
 	results := make([]*TransformResult, 0, len(rows))
 	for _, row := range rows {
-		tr, err := a.ToFHIR(mappingName, row)
+		tr, err := a.ToFHIRContext(ctx,mappingName, row)
 		if err != nil {
 			return nil, err
 		}
@@ -345,7 +364,8 @@ func (a *FHIRAdapter) ExchangeBundle(ctx context.Context, bundle map[string]any)
 	if a.cfg.ExchangeClient == nil {
 		return nil, fmt.Errorf("ExchangeBundle requires ExchangeClient to be configured")
 	}
-	valRes := a.Validate(bundle, "")
+	if bundle["resourceType"] != "Bundle" { return nil,fmt.Errorf("expected a Bundle") }
+	valRes := a.validator.ValidateContext(ctx,a.cfg.Guide,a.cfg.Version,"",bundle)
 	if !valRes.Valid {
 		return nil, fmt.Errorf("refusing to exchange invalid Bundle (%d errors)", valRes.ErrorCount())
 	}

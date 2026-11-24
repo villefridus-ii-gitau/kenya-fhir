@@ -4,6 +4,8 @@ version: "0.1.0"
 resource: Condition
 profile: ke-kps-condition
 id_field: condition_id
+defaults:
+  meta.profile[0]: https://fhir.dha.go.ke/kps/StructureDefinition/ke-kps-condition|0.1.0
 fields:
   condition_id:
     target: id
@@ -15,3 +17,9 @@ fields:
     target: code
     transform: codeable_concept
     system: http://hl7.org/fhir/sid/icd-10
+  clinical_status:
+    target: clinicalStatus
+  verification_status:
+    target: verificationStatus
+  categories:
+    target: category

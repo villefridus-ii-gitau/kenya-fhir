@@ -329,6 +329,7 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 	mux := http.NewServeMux()
 	srv, err := api.Mount(mux, adapter, api.MountOptions{
 		Prefix:           "/api/fhir",
+		AllowSourceVerification:true,
 		PredefinedGuides: []string{"all"},
 		RoutesFile:       filepath.Join("..", "examples", "routes", "kenya_hospital_routes.yaml"),
 	})
@@ -369,8 +370,10 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 		t.Fatalf("expected 405 on GET /v1/core/patients, got %d", methodResp.StatusCode)
 	}
 
-	// 4. Full-scale verify.Runner across ALL 330 valid SQLite rows + 10 custom route rows = 340 assertions!
+	// The five domain tables contain sparse records. Their mapped fields must round-trip,
+	// and missing clinical facts must fail the published profile.
 	validTrue := true
+	validFalse := false
 	runner := verify.NewRunner(verify.Options{
 		BaseURL: apiBase,
 		Adapter: adapter,
@@ -407,7 +410,8 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				OrderBy: "claim_id",
 				Expect: verify.Expectation{
 					StatusCode:   http.StatusOK,
-					FHIRValid:    &validTrue,
+					FHIRValid:    &validFalse,
+					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
 					ResourceType: "Claim",
 					ProfileURL:   "https://fhir.dha.go.ke/claims/StructureDefinition/ke-eclaims-claim",
 					Equals: map[string]any{
@@ -424,7 +428,8 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				OrderBy: "condition_id",
 				Expect: verify.Expectation{
 					StatusCode:   http.StatusOK,
-					FHIRValid:    &validTrue,
+					FHIRValid:    &validFalse,
+					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
 					ResourceType: "Condition",
 					ProfileURL:   "https://fhir.dha.go.ke/kps/StructureDefinition/ke-kps-condition",
 					Equals: map[string]any{
@@ -441,7 +446,8 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				OrderBy: "rx_id",
 				Expect: verify.Expectation{
 					StatusCode:   http.StatusOK,
-					FHIRValid:    &validTrue,
+					FHIRValid:    &validFalse,
+					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
 					ResourceType: "MedicationRequest",
 					ProfileURL:   "https://fhir.dha.go.ke/erx/StructureDefinition/ke-medication-request",
 					Equals: map[string]any{
@@ -458,7 +464,8 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				OrderBy: "incident_id",
 				Expect: verify.Expectation{
 					StatusCode:   http.StatusOK,
-					FHIRValid:    &validTrue,
+					FHIRValid:    &validFalse,
+					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
 					ResourceType: "Encounter",
 					ProfileURL:   "https://fhir.dha.go.ke/ems/StructureDefinition/em-incident-encounter",
 					Equals: map[string]any{
@@ -475,7 +482,8 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				OrderBy: "claim_id",
 				Expect: verify.Expectation{
 					StatusCode:   http.StatusOK,
-					FHIRValid:    &validTrue,
+					FHIRValid:    &validFalse,
+					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
 					ResourceType: "Claim",
 					ProfileURL:   "https://fhir.dha.go.ke/nccp/StructureDefinition/nccp-oncology-claim",
 					Equals: map[string]any{

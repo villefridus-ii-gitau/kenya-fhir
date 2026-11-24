@@ -2,6 +2,8 @@ package profiles
 
 import (
 	"fmt"
+ "maps"
+ "slices"
 	"strings"
 	"sync"
 )
@@ -74,6 +76,7 @@ type ElementConstraint struct {
 	BindingValueSet string                     `json:"binding_value_set,omitempty"`
 	BindingStrength string                     `json:"binding_strength,omitempty"`
 	FixedURI        string                     `json:"fixed_uri,omitempty"`
+	DeclaredCanonical string `json:"declared_canonical,omitempty"`
 	FixedCode       string                     `json:"fixed_code,omitempty"`
 	Slices          map[string]SliceDefinition `json:"slices,omitempty"`
 }
@@ -113,28 +116,43 @@ type Registry struct {
 	aliases  map[string]GuideID
 	profiles map[string]*ProfileDefinition // key: canonicalURL
 	byGuide  map[GuideID]map[string]*ProfileDefinition
+	archives map[GuideID]*Archive
 	issues   map[GuideID][]UpstreamIssue
 }
 
 // NewRegistry returns a Registry preloaded with verified definitions for all six DHA IGs.
 func NewRegistry() *Registry {
-	r := &Registry{
+	base := publishedRegistry()
+	r := emptyRegistry()
+	r.guides = maps.Clone(base.guides)
+	r.aliases = maps.Clone(base.aliases)
+	r.profiles = maps.Clone(base.profiles)
+	r.issues = maps.Clone(base.issues)
+	r.archives = maps.Clone(base.archives)
+	for id, definitions := range base.byGuide { r.byGuide[id] = maps.Clone(definitions) }
+	return r
+}
+
+func emptyRegistry() *Registry {
+	return &Registry{
+		archives: make(map[GuideID]*Archive),
 		guides:   make(map[GuideID]*GuideDescriptor),
 		aliases:  make(map[string]GuideID),
 		profiles: make(map[string]*ProfileDefinition),
 		byGuide:  make(map[GuideID]map[string]*ProfileDefinition),
 		issues:   make(map[GuideID][]UpstreamIssue),
 	}
-	loadEmbedded(r)
-	return r
 }
 
 // RegisterGuide adds or updates a GuideDescriptor and indexes its package name and aliases.
 func (r *Registry) RegisterGuide(g *GuideDescriptor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	cp := *g
-	r.guides[g.ID] = &cp
+	r.registerGuide(g)
+}
+
+func (r *Registry) registerGuide(g *GuideDescriptor) {
+	r.guides[g.ID] = cloneGuide(g)
 	r.aliases[strings.ToLower(string(g.ID))] = g.ID
 	if g.PackageName != "" {
 		r.aliases[strings.ToLower(g.PackageName)] = g.ID
@@ -151,6 +169,10 @@ func (r *Registry) RegisterGuide(g *GuideDescriptor) {
 func (r *Registry) RegisterProfile(p *ProfileDefinition) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.registerProfile(cloneProfile(p))
+}
+
+func (r *Registry) registerProfile(p *ProfileDefinition) {
 	if _, ok := r.byGuide[p.Guide]; !ok {
 		r.byGuide[p.Guide] = make(map[string]*ProfileDefinition)
 	}
@@ -187,8 +209,7 @@ func (r *Registry) ResolveGuide(nameOrAlias string) (*GuideDescriptor, error) {
 	if !ok {
 		return nil, fmt.Errorf("guide %q is not loaded", gid)
 	}
-	cp := *g
-	return &cp, nil
+	return cloneGuide(g), nil
 }
 
 // ListGuides returns all registered DHA Implementation Guides in canonical module order.
@@ -200,15 +221,13 @@ func (r *Registry) ListGuides() []*GuideDescriptor {
 	seen := make(map[GuideID]bool)
 	for _, id := range order {
 		if g, ok := r.guides[id]; ok {
-			cp := *g
-			out = append(out, &cp)
+			out = append(out, cloneGuide(g))
 			seen[id] = true
 		}
 	}
 	for id, g := range r.guides {
 		if !seen[id] {
-			cp := *g
-			out = append(out, &cp)
+			out = append(out, cloneGuide(g))
 		}
 	}
 	return out
@@ -221,7 +240,7 @@ func (r *Registry) ListProfiles(guide GuideID) []*ProfileDefinition {
 	var out []*ProfileDefinition
 	if guide == "" {
 		for _, p := range r.profiles {
-			out = append(out, p)
+			out = append(out, cloneProfile(p))
 		}
 		return out
 	}
@@ -230,7 +249,7 @@ func (r *Registry) ListProfiles(guide GuideID) []*ProfileDefinition {
 		gid = guide
 	}
 	for _, p := range r.byGuide[gid] {
-		out = append(out, p)
+		out = append(out, cloneProfile(p))
 	}
 	return out
 }
@@ -253,14 +272,18 @@ func (r *Registry) ResolveProfile(guide GuideID, version string, profileOrResour
 		return nil, g, fmt.Errorf("profile or resource type is required for guide %q", g.ID)
 	}
 	// 1. Exact canonical URL match
+	if canonical, canonicalVersion, ok := strings.Cut(key, "|"); ok {
+		if canonicalVersion != g.Version { return nil, g, fmt.Errorf("profile version %q is not loaded for %s", canonicalVersion, g.ID) }
+		key = canonical
+	}
 	if p, ok := r.profiles[key]; ok {
 		if p.Guide == g.ID || guide == "" {
-			return p, g, nil
+			return cloneProfile(p), g, nil
 		}
 	}
 	// 2. Profile ID match in guide
 	if p, ok := r.byGuide[g.ID][strings.ToLower(key)]; ok {
-		return p, g, nil
+		return cloneProfile(p), g, nil
 	}
 	// 3. Fallback: match by FHIR resourceType when unique or canonical default exists
 	var matches []*ProfileDefinition
@@ -270,17 +293,54 @@ func (r *Registry) ResolveProfile(guide GuideID, version string, profileOrResour
 		}
 	}
 	if len(matches) == 1 {
-		return matches[0], g, nil
+		return cloneProfile(matches[0]), g, nil
 	}
 	if len(matches) > 1 {
 		// Prefer shortest/base profile ID such as "kenya-core-patient", "ke-eclaims-claim", etc.
 		best := matches[0]
 		for _, m := range matches[1:] {
-			if len(m.ID) < len(best.ID) {
+			if len(m.ID) < len(best.ID) || (len(m.ID) == len(best.ID) && m.ID < best.ID) {
 				best = m
 			}
 		}
-		return best, g, nil
+		return cloneProfile(best), g, nil
 	}
 	return nil, g, fmt.Errorf("profile %q not found in guide %q (v%s)", profileOrResource, g.ID, g.Version)
+}
+
+func cloneGuide(g *GuideDescriptor) *GuideDescriptor {
+	c := *g
+	c.Dependencies = maps.Clone(g.Dependencies)
+	c.Aliases = slices.Clone(g.Aliases)
+	return &c
+}
+
+func cloneProfile(p *ProfileDefinition) *ProfileDefinition {
+	c := *p
+	c.Elements = maps.Clone(p.Elements)
+	for path, element := range c.Elements {
+		element.Types = slices.Clone(element.Types)
+		element.Slices = maps.Clone(element.Slices)
+		c.Elements[path] = element
+	}
+	c.Extensions = maps.Clone(p.Extensions)
+	c.Slices = maps.Clone(p.Slices)
+	for path, v := range c.Slices { c.Slices[path] = maps.Clone(v) }
+	return &c
+}
+
+// Archive contains the immutable package used to build a guide's catalog.
+type Archive struct { data []byte; embedded bool }
+
+// Embedded reports whether the archive was shipped with the SDK.
+func (a *Archive) Embedded() bool { return a.embedded }
+
+// Bytes returns a copy suitable for loading into a FHIR validator.
+func (a *Archive) Bytes() []byte { return slices.Clone(a.data) }
+
+// Archive returns the installed package for a guide, or nil for a metadata-only guide.
+func (r *Registry) Archive(id GuideID) *Archive {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.archives[id]
 }

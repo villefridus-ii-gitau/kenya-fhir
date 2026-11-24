@@ -90,6 +90,10 @@ func ParseMapping(data []byte) (*MappingSpec, error) {
 	if spec.Resource == "" && spec.Profile == "" {
 		return nil, fmt.Errorf("mapping %q must specify 'resource' or 'profile'", spec.Name)
 	}
+	for path := range spec.Defaults { if _,err:=parsePath(path); err!=nil { return nil,err } }
+	for _, field := range spec.Fields { for _, rule := range field.Rules() {
+		if _,err:=parsePath(rule.Target); err!=nil { return nil,err }
+	} }
 	return &spec, nil
 }
 

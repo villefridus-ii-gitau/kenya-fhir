@@ -2,6 +2,9 @@ package validation
 
 import (
 	"testing"
+ "encoding/json"
+ "os"
+ "sync"
 
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 	"github.com/kenya-fhir/kenya-fhir/terminology"
@@ -189,9 +192,14 @@ func TestValidateEClaimsDraftNoticeAndBundle(t *testing.T) {
 	}
 
 	res := v.ValidateBundle(profiles.GuideEClaims, "0.1.0", bundle)
-	if !res.Valid {
-		t.Fatalf("expected eClaims Bundle to be valid, got issues: %+v", res.Issues)
+	if res.Valid {
+		t.Fatal("eClaims must reject a claim missing insurer, referral, and item")
 	}
+	found := false
+	for _, iss := range res.Issues {
+		if iss.Code == "REQUIRED_FIELD_MISSING" && iss.Path == "Bundle.entry[0].resource.insurer" { found = true }
+	}
+	if !found { t.Fatal("missing eClaims insurer was not reported") }
 	if res.GuideStatus != profiles.StatusDraft {
 		t.Fatalf("expected GuideStatus=draft for eClaims, got %s", res.GuideStatus)
 	}
@@ -199,4 +207,34 @@ func TestValidateEClaimsDraftNoticeAndBundle(t *testing.T) {
 	if oo["resourceType"] != "OperationOutcome" {
 		t.Fatalf("expected OperationOutcome, got %v", oo["resourceType"])
 	}
+}
+
+func TestPublishedPatientInvariantAndConcurrentValidation(t *testing.T) {
+	raw, err := os.ReadFile("../examples/data/valid_patient_fhir.json")
+	if err != nil { t.Fatal(err) }
+	var patient map[string]any
+	if err = json.Unmarshal(raw,&patient); err!=nil { t.Fatal(err) }
+	v:=NewValidator(nil,nil)
+	var wg sync.WaitGroup
+	for i:=0; i<8; i++ {
+		wg.Add(1)
+		go func(){ defer wg.Done()
+			for j:=0;j<3;j++ { if !v.ValidateResource(profiles.GuideCore,"1.0.0","",patient).Valid { t.Error("published Patient failed") } }
+		}()
+	}
+	wg.Wait()
+	patient["identifier"] = []any{map[string]any{"system":"urn:example:local","value":"synthetic"}}
+	if v.ValidateResource(profiles.GuideCore,"1.0.0","",patient).Valid { t.Error("missing national identifier system was accepted") }
+}
+
+func BenchmarkKenyaCorePatient(b *testing.B) {
+	raw,err:=os.ReadFile("../examples/data/valid_patient_fhir.json")
+	if err!=nil { b.Fatal(err) }
+	var patient map[string]any
+	if err=json.Unmarshal(raw,&patient); err!=nil { b.Fatal(err) }
+	v:=NewValidator(nil,nil)
+	if !v.ValidateResource(profiles.GuideCore,"1.0.0","",patient).Valid { b.Fatal("invalid benchmark fixture") }
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i:=0;i<b.N;i++ { if !v.ValidateResource(profiles.GuideCore,"1.0.0","",patient).Valid { b.Fatal("validation failed") } }
 }

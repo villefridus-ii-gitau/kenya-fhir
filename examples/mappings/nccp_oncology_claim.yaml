@@ -29,3 +29,9 @@ fields:
   created_at:
     target: created
     transform: datetime
+  extensions:
+    target: extension
+  coverage:
+    target: insurance
+  claim_use:
+    target: use

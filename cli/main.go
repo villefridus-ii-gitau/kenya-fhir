@@ -7,8 +7,15 @@ package main
 
 import (
 	"context"
+ "bufio"
+ "crypto/sha256"
+ "crypto/subtle"
+ "crypto/tls"
+ "net"
+ "net/netip"
 	"encoding/json"
 	"flag"
+ "github.com/gofhir/validator/v2/pkg/logger"
 	"fmt"
 	"net/http"
 	"os"
@@ -24,6 +31,7 @@ import (
 )
 
 func main() {
+ logger.Default().SetLevel(logger.LevelNone)
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
@@ -138,6 +146,22 @@ func main() {
 		out, _ := json.MarshalIndent(outMap, "", "  ")
 		fmt.Println(string(out))
 
+	case "validate-stream":
+		adapter,err:=engine.NewAdapter(engine.Config{})
+		must(err)
+		scanner:=bufio.NewScanner(os.Stdin)
+		scanner.Buffer(make([]byte,64<<10),(4<<20)+1)
+		out:=json.NewEncoder(os.Stdout)
+		for scanner.Scan() {
+			var req struct { Guide profiles.GuideID; Version,Profile string; Resource map[string]any }
+			if err:=json.Unmarshal(scanner.Bytes(),&req); err!=nil {
+				must(out.Encode(map[string]any{"error":"invalid JSON validation request"}))
+				continue
+			}
+			if req.Guide=="" {req.Guide=profiles.GuideCore}
+			must(out.Encode(adapter.Validator().ValidateContext(context.Background(),req.Guide,req.Version,req.Profile,req.Resource)))
+		}
+		must(scanner.Err())
 	case "validate":
 		fs := flag.NewFlagSet("validate", flag.ExitOnError)
 		guide := fs.String("guide", "core", "DHA guide module")
@@ -290,7 +314,10 @@ func main() {
 
 	case "serve":
 		fs := flag.NewFlagSet("serve", flag.ExitOnError)
-		addr := fs.String("addr", ":8080", "HTTP listen address")
+		cert := fs.String("tls-cert","","TLS certificate chain (PEM)")
+		key := fs.String("tls-key","","TLS private key (PEM)")
+		allowWrites := fs.Bool("allow-config-writes",false,"Allow HTTP clients to modify routes and mappings")
+		addr := fs.String("addr", "127.0.0.1:8080", "HTTP listen address")
 		mappingsDir := fs.String("mappings", "./examples/mappings", "Mappings directory")
 		guide := fs.String("guide", "core", "Default DHA guide module")
 		routesOpt := fs.String("routes", "all", "Predefined route packs to import (comma-separated, 'all', or 'none')")
@@ -301,21 +328,55 @@ func main() {
 			MappingsDir: *mappingsDir,
 		})
 		must(err)
-		srv := api.NewServer(adapter)
-		for _, p := range strings.Split(*routesOpt, ",") {
-			must(srv.ImportPredefinedRoutes(p))
+		mux := http.NewServeMux()
+		_, err = api.Mount(mux,adapter,api.MountOptions{
+			PredefinedGuides: strings.Split(*routesOpt,","), RoutesFile:*routesFile,
+			EnableUI:true, AllowConfigurationWrites:*allowWrites,
+		})
+		must(err)
+		token := os.Getenv("KENYA_FHIR_API_TOKEN")
+		host,_,err:=net.SplitHostPort(*addr)
+		must(err)
+		tlsEnabled := *cert != "" && *key != ""
+		if (*cert == "") != (*key == "") { must(fmt.Errorf("provide both --tls-cert and --tls-key")) }
+		if !loopbackHost(host) && (!tlsEnabled || token=="") { must(fmt.Errorf("a non-loopback listener requires TLS and KENYA_FHIR_API_TOKEN")) }
+		server := &http.Server{Addr:*addr,Handler:serveHandler(mux,token,loopbackHost(host)),
+			ReadHeaderTimeout:5*time.Second, ReadTimeout:30*time.Second, WriteTimeout:60*time.Second, IdleTimeout:60*time.Second, MaxHeaderBytes:32<<10,
+			TLSConfig:&tls.Config{MinVersion:tls.VersionTLS12},
 		}
-		if *routesFile != "" {
-			must(srv.ImportRoutesFile(*routesFile))
-		}
-		fmt.Printf("kenya-fhir studio & API listening on http://localhost%s (%d predefined routes imported)\n",
-			*addr, len(srv.ImportedRoutes()))
-		must(http.ListenAndServe(*addr, srv))
+		fmt.Fprintf(os.Stderr,"kenya-fhir listening on %s\n",*addr)
+		if tlsEnabled { must(server.ListenAndServeTLS(*cert,*key)) } else { must(server.ListenAndServe()) }
 
 	default:
 		printUsage()
 		os.Exit(1)
 	}
+}
+
+func loopbackHost(host string) bool {
+	ip, _ := netip.ParseAddr(host)
+	return ip.IsLoopback() || strings.EqualFold(host,"localhost")
+}
+
+func serveHandler(next http.Handler, token string, local bool) http.Handler {
+	expected := sha256.Sum256([]byte(token))
+	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) {
+		if local && token == "" {
+			host := r.Host
+			if h,_,err := net.SplitHostPort(host); err == nil { host = h }
+			if !loopbackHost(strings.Trim(host,"[]")) { http.Error(w,"invalid Host",http.StatusForbidden); return }
+		}
+		if token != "" {
+			value,ok := strings.CutPrefix(r.Header.Get("Authorization"),"Bearer ")
+			actual := sha256.Sum256([]byte(value))
+			if !ok || subtle.ConstantTimeCompare(actual[:],expected[:]) != 1 {
+				w.Header().Set("WWW-Authenticate","Bearer")
+				http.Error(w,"authentication required",http.StatusUnauthorized)
+				return
+			}
+		}
+		next.ServeHTTP(w,r)
+	})
 }
 
 func must(err error) {
@@ -339,5 +400,5 @@ Usage:
   kenya-fhir verify --suite ./examples/verify/hospital_suite.yaml --mappings ./examples/mappings
   kenya-fhir verify --route core.patient.to_fhir --db-dialect sqlite --db-dsn app.db --table patients --round-trip
   kenya-fhir structuremap --mappings ./examples/mappings --mapping patient_mapping
-  kenya-fhir serve --addr :8080 --mappings ./examples/mappings --routes all`)
+  kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings --routes all`)
 }

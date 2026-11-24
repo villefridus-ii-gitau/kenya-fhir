@@ -1,4 +1,78 @@
 {
   "incident_id": "EMS-2026-9",
-  "patient_id": "P10023"
+  "patient_id": "P10023",
+  "identifiers": [
+    {
+      "system": "http://hie.go.ke/fhir/identifier/dispatch-id",
+      "value": "DISP-20260629120000-9981"
+    },
+    {
+      "system": "http://hie.go.ke/fhir/identifier/incident-id",
+      "value": "INC-20260629120000-0712345678-abc123"
+    }
+  ],
+  "extensions": [
+    {
+      "extension": [
+        {
+          "url": "individual",
+          "valueReference": {
+            "reference": "Patient/P10023"
+          }
+        },
+        {
+          "url": "relationship",
+          "valueCodeableConcept": {
+            "coding": [
+              {
+                "system": "https://fhir.dha.go.ke/ems/CodeSystem/em-caller-relationship",
+                "code": "self",
+                "display": "Self"
+              }
+            ]
+          }
+        },
+        {
+          "url": "isPatient",
+          "valueBoolean": true
+        }
+      ],
+      "url": "https://fhir.dha.go.ke/ems/StructureDefinition/em-incident-caller"
+    }
+  ],
+  "incident_types": [
+    {
+      "coding": [
+        {
+          "system": "https://fhir.dha.go.ke/ems/CodeSystem/em-incident-type",
+          "code": "road-traffic",
+          "display": "Road traffic incident"
+        }
+      ]
+    }
+  ],
+  "dispatch_priority": {
+    "coding": [
+      {
+        "system": "https://fhir.dha.go.ke/ems/CodeSystem/em-dispatch-priority",
+        "code": "P1",
+        "display": "Priority 1 – Immediate"
+      }
+    ]
+  },
+  "episode_of_care": [
+    {
+      "reference": "EpisodeOfCare/em-episode-of-care-example-valid"
+    }
+  ],
+  "incident_period": {
+    "start": "2026-06-29T12:00:00+03:00",
+    "end": "2026-06-29T12:40:00+03:00"
+  },
+  "encounter_class": {
+    "system": "http://terminology.hl7.org/CodeSystem/v3-ActEncounterCode",
+    "code": "FLD",
+    "display": "Emergency medical services field response"
+  },
+  "incident_status": "finished"
 }

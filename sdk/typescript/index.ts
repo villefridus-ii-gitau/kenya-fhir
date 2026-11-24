@@ -136,7 +136,16 @@ export class KenyaFHIRClient {
    * Create a client targeting the given `kenya-fhir serve` base URL.
    * @param baseUrl Base URL without trailing slash (defaults to `http://localhost:8080`).
    */
-  constructor(baseUrl: string = 'http://localhost:8080') {
+  private readonly apiToken?: string;
+
+  constructor(baseUrl: string = 'http://localhost:8080', apiToken?: string) {
+    const endpoint = new URL(baseUrl);
+    const local = ['localhost', '[::1]'].includes(endpoint.hostname) || /^127\.(\d{1,3}\.){2}\d{1,3}$/.test(endpoint.hostname);
+    if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+        !(endpoint.protocol === 'https:' || (local && endpoint.protocol === 'http:'))) {
+      throw new Error('The engine URL requires HTTPS outside loopback');
+    }
+    this.apiToken = apiToken;
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 
@@ -244,14 +253,19 @@ export class KenyaFHIRClient {
   private async requestJson<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
     const init: RequestInit = {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.apiToken ? { Authorization: `Bearer ${this.apiToken}` } : {}),
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
     };
     if (body !== undefined) {
       init.body = JSON.stringify(body);
     }
     const res = await fetch(`${this.baseUrl}${path}`, init);
     if (!res.ok) {
-      throw new Error(`${method} ${path} failed (${res.status}): ${await res.text()}`);
+      throw new Error(`${method} ${path} failed (${res.status})`);
     }
     return (await res.json()) as T;
   }

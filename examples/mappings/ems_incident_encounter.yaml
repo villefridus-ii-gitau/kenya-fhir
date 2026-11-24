@@ -16,3 +16,19 @@ fields:
     target: subject
     transform: reference
     reference_resource: Patient
+  identifiers:
+    target: identifier
+  extensions:
+    target: extension
+  incident_types:
+    target: type
+  dispatch_priority:
+    target: priority
+  episode_of_care:
+    target: episodeOfCare
+  incident_period:
+    target: period
+  encounter_class:
+    target: class
+  incident_status:
+    target: status

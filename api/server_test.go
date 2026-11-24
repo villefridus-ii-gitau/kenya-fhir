@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+ "strings"
 
 	"github.com/kenya-fhir/kenya-fhir/engine"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
@@ -42,7 +43,8 @@ fields:
 		t.Fatal(err)
 	}
 
-	srv := NewServer(adapter)
+	srv, err := Mount(http.NewServeMux(),adapter,MountOptions{AllowConfigurationWrites:true,EnableUI:true})
+	if err != nil { t.Fatal(err) }
 
 	// 1. Health & Guides & Profiles
 	rec := httptest.NewRecorder()
@@ -226,5 +228,24 @@ func TestMountPredefinedRoutesSmart404AndVerifyAPI(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/fhir/v1/verify/run", bytes.NewBufferString(dsnBody)))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 rejecting external DSN over HTTP, got %d", rec.Code)
+	}
+}
+
+func TestServerInputAndConfigurationBoundaries(t *testing.T) {
+	adapter,err:=engine.NewAdapter(engine.Config{})
+	if err!=nil { t.Fatal(err) }
+	srv:=NewServer(adapter)
+	for _, tc := range []struct {path,body string; code int}{
+		{"/v1/validate", "{} {}",400},
+		{"/v1/validate", strings.Repeat(" ",maxRequestBytes+1),413},
+		{"/v1/routes/import", `{"pack":"core"}`,403},
+		{"/v1/mappings", `{"spec":"example"}`,403},
+		{"/v1/verify/run", `{"cases":[{"path":"/health","records":[{}]}]}`,400},
+	} {
+		w:=httptest.NewRecorder()
+		r:=httptest.NewRequest("POST",tc.path,strings.NewReader(tc.body))
+		r.ContentLength=-1
+		srv.ServeHTTP(w,r)
+		if w.Code!=tc.code || w.Header().Get("Cache-Control")!="no-store" {t.Errorf("%s: %d",tc.path,w.Code)}
 	}
 }

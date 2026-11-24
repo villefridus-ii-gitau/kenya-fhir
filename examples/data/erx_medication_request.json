@@ -1,5 +1,73 @@
 {
   "rx_id": "RX-77",
   "patient_id": "P10023",
-  "medication_code": "METFORMIN-500MG"
+  "medication_code": "GE10015",
+  "identifiers": [
+    {
+      "system": "https://ilm-hie.dha.go.ke/fhir/NamingSystem/prescription-identifier",
+      "value": "RX-2025-OPD-00789"
+    }
+  ],
+  "categories": [
+    {
+      "coding": [
+        {
+          "system": "http://terminology.hl7.org/CodeSystem/medicationrequest-category",
+          "code": "outpatient",
+          "display": "Outpatient"
+        }
+      ]
+    }
+  ],
+  "authored_on": "2025-06-15",
+  "requester": {
+    "reference": "Practitioner/example-practitioner-njoroge"
+  },
+  "dosage_instructions": [
+    {
+      "text": "Take 1 tablet (500 mg) by mouth once daily for 3 days",
+      "timing": {
+        "repeat": {
+          "duration": 3,
+          "durationUnit": "d",
+          "frequency": 1,
+          "period": 1,
+          "periodUnit": "d"
+        }
+      },
+      "route": {
+        "coding": [
+          {
+            "system": "https://fhir.dha.go.ke/terminology/CodeSystem/route-of-administration-cs",
+            "code": "RT10025",
+            "display": "Oral"
+          }
+        ]
+      },
+      "doseAndRate": [
+        {
+          "doseQuantity": {
+            "value": 500,
+            "unit": "mg",
+            "system": "http://unitsofmeasure.org",
+            "code": "mg"
+          }
+        }
+      ]
+    }
+  ],
+  "dispense_request": {
+    "validityPeriod": {
+      "start": "2025-06-15",
+      "end": "2025-07-15"
+    },
+    "numberOfRepeatsAllowed": 0,
+    "quantity": {
+      "value": 3,
+      "unit": "tablet",
+      "system": "http://unitsofmeasure.org",
+      "code": "1"
+    }
+  },
+  "medication_display": "Azithromycin 500 mg Oral Tablet"
 }

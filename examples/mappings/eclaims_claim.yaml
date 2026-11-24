@@ -11,6 +11,7 @@ defaults:
     coding:
       - system: http://terminology.hl7.org/CodeSystem/processpriority
         code: normal
+        display: Normal
 fields:
   claim_id:
     target: id
@@ -25,7 +26,7 @@ fields:
   claim_type:
     target: type
     transform: codeable_concept
-    concept_map: sha-claim-type
+    concept_map: eclaims-claim-type
   created_at:
     target: created
     transform: datetime
@@ -36,3 +37,27 @@ fields:
   total_kes:
     target: total
     transform: money_kes
+  identifiers:
+    target: identifier
+  insurer:
+    target: insurer
+  original_prescription:
+    target: originalPrescription
+  payee:
+    target: payee
+  referral:
+    target: referral
+  facility:
+    target: facility
+  care_team:
+    target: careTeam
+  diagnoses:
+    target: diagnosis
+  items:
+    target: item
+  claim_use:
+    target: use
+  focal_coverage:
+    target: insurance[0].focal
+  coverage_sequence:
+    target: insurance[0].sequence

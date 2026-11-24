@@ -150,7 +150,7 @@ func (r *Registry) seedDefaults() {
 	})
 
 	// Standard common Kenya diagnosis & SHA claim type ConceptMaps
-	r.RegisterConceptMap("sha-claim-type", "local", "http://terminology.hl7.org/CodeSystem/claim-type", map[string]Coding{
+	claims := map[string]Coding{
 		"inpatient":     {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "institutional", Display: "Institutional"},
 		"outpatient":    {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "professional", Display: "Professional"},
 		"institutional": {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "institutional", Display: "Institutional"},
@@ -158,7 +158,12 @@ func (r *Registry) seedDefaults() {
 		"pharmacy":      {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "pharmacy", Display: "Pharmacy"},
 		"vision":        {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "vision", Display: "Vision"},
 		"oral":          {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "oral", Display: "Oral"},
-	})
+	}
+	r.RegisterConceptMap("sha-claim-type","local","http://terminology.hl7.org/CodeSystem/claim-type",claims)
+	const eclaims = "https://fhir.dha.go.ke/terminology/CodeSystem/claim-type-cs"
+	local := make(map[string]Coding,len(claims))
+	for k,c := range claims { c.System=eclaims; local[k]=c }
+	r.RegisterConceptMap("eclaims-claim-type","local",eclaims,local)
 }
 
 // RegisterValueSet adds or replaces a ValueSet definition.

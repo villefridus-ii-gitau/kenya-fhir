@@ -1,0 +1,83 @@
+{
+  "fhir.dicom#2022.4.20221006": {
+    "sha256": "117a6137c7f08220a92aadaec23f10e603730fc13b583d46011a777a1f23e7ed",
+    "dependencies": []
+  },
+  "hl7.fhir.uv.extensions.r4#5.2.0": {
+    "sha256": "b406e75575f05676559d0759770c5939d023ee72fb2ef38e0b3259328487720a",
+    "dependencies": []
+  },
+  "hl7.fhir.uv.extensions.r4#5.3.0": {
+    "sha256": "dfbc3ac95df91ed845cc6b60920d2875f679361fa0e16f227cee93c4a9ab2104",
+    "dependencies": [
+      "hl7.terminology.r4#7.1.0"
+    ]
+  },
+  "hl7.fhir.uv.extensions.r4#5.4.0": {
+    "sha256": "e93eb1ece7d14e6b3dfaa7af5ac510577957cb5fd2b61ef95cdcfbbdca81c96d",
+    "dependencies": [
+      "hl7.terminology.r4#7.5.0"
+    ]
+  },
+  "hl7.fhir.uv.ipa#1.1.0": {
+    "sha256": "013b9f91683c496fc09eed93a8798b47dcbfb775587890fa3e11253a2409feef",
+    "dependencies": [
+      "hl7.fhir.uv.extensions.r4#5.2.0",
+      "hl7.fhir.uv.smart-app-launch#2.0.0",
+      "hl7.terminology.r4#6.2.0"
+    ]
+  },
+  "hl7.fhir.uv.ips#1.1.0": {
+    "sha256": "403c4141101810e924f2928287985084819d8a5cc3a62e2b3840a557129840ef",
+    "dependencies": [
+      "fhir.dicom#2022.4.20221006",
+      "hl7.terminology.r4#5.0.0"
+    ]
+  },
+  "hl7.fhir.uv.ips#2.0.0": {
+    "sha256": "b3964eba08ee699bc121b905c4290641e54dd34f2cf3b5cd3edeb08a40a66979",
+    "dependencies": [
+      "hl7.fhir.uv.extensions.r4#5.2.0",
+      "hl7.fhir.uv.ipa#1.1.0",
+      "hl7.terminology.r4#6.5.0"
+    ]
+  },
+  "hl7.fhir.uv.smart-app-launch#2.0.0": {
+    "sha256": "627e7a64e7abe130201fbae2ee7d2cb85d7d94972458d302c4d06d59e2c7d084",
+    "dependencies": []
+  },
+  "hl7.terminology.r4#5.0.0": {
+    "sha256": "c863bef14eddb01d2884d8f14826b9b152f9fcef6b99e107025136af69ce2c18",
+    "dependencies": []
+  },
+  "hl7.terminology.r4#6.2.0": {
+    "sha256": "79404c9cc95491fc0155627cd039c401a6eb4748175328131e91b709a41300e2",
+    "dependencies": []
+  },
+  "hl7.terminology.r4#6.5.0": {
+    "sha256": "a28b638483a11df696ed92198276236d759e41c7a3a8960c9e7e7d0a1185bd06",
+    "dependencies": [
+      "hl7.fhir.uv.extensions.r4#5.2.0"
+    ]
+  },
+  "hl7.terminology.r4#7.1.0": {
+    "sha256": "1cb0cd5601972925fcd04f2c175d9cc63a9ecd9346a91a6e735f1a865dc5fba1",
+    "dependencies": [
+      "hl7.fhir.uv.extensions.r4#5.2.0"
+    ]
+  },
+  "hl7.terminology.r4#7.3.0": {
+    "sha256": "1a1ef2aa22ecc820341267f2bdba3b2d1f4adafb9bdddfc9e51c611cd64f3b54",
+    "dependencies": [
+      "hl7.fhir.uv.extensions.r4#5.3.0"
+    ]
+  },
+  "hl7.terminology.r4#7.4.0": {
+    "sha256": "1dc558c204f5ee1f2b96ab9a8cd83d0811475b08a4e06a7c2bcea55d1ab116ed",
+    "dependencies": []
+  },
+  "hl7.terminology.r4#7.5.0": {
+    "sha256": "1da3004587602c3f5120061abc2309fef1f96668a477a9964354fa9af6fa6e60",
+    "dependencies": []
+  }
+}

@@ -128,7 +128,8 @@ func TestVerifyRunnerAgainstRealSQLiteAndPredefinedRoutes(t *testing.T) {
 				Table:   "conditions",
 				Expect: verify.Expectation{
 					StatusCode:   http.StatusOK,
-					FHIRValid:    &validTrue,
+					FHIRValid:    &validFalse,
+					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
 					ResourceType: "Condition",
 					Equals: map[string]any{
 						"resource.id":                "{{condition_id}}",

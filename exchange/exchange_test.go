@@ -24,7 +24,7 @@ func TestProductionStageRequiresCertification(t *testing.T) {
 	}
 
 	// With attestation and CertificationID, production stage is allowed
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-DHA-Stage") != string(StageProduction) || r.Header.Get("X-Facility-MFL") != "13080" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -36,6 +36,7 @@ func TestProductionStageRequiresCertification(t *testing.T) {
 
 	certified := NewClient(Config{
 		BaseURL:               srv.URL + "/",
+		Transport: srv.Client().Transport,
 		Stage:                 StageProduction,
 		FacilityMFLCode:       "13080",
 		CertificationAttested: true,
@@ -45,6 +46,28 @@ func TestProductionStageRequiresCertification(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("expected attested production request to succeed: err=%v resp=%+v", err, resp)
 	}
+}
+
+func TestAuditRetentionAndRedirectPolicy(t *testing.T) {
+	var follow atomic.Int32
+	target:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){follow.Add(1)}))
+	defer target.Close()
+	origin:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		w.Header().Set("Location",target.URL)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+		_,_ = w.Write([]byte("synthetic clinical note"))
+	}))
+	defer origin.Close()
+	client:=NewClient(Config{BaseURL:origin.URL, AuditCapacity:2})
+	for i:=0;i<3;i++ {
+		resp,err:=client.SubmitResource(context.Background(),map[string]any{
+			"resourceType":"Observation","id":"sensitive-id","note":[]any{map[string]any{"text":"synthetic clinical note"}},
+		})
+		if err==nil || strings.Contains(err.Error(),"clinical note") || resp.RawBody!="synthetic clinical note" { t.Fatal("unsafe error handling") }
+	}
+	log:=client.AuditLog()
+	raw,_:=json.Marshal(log)
+	if len(log)!=2 || follow.Load()!=0 || strings.Contains(string(raw),"clinical note") || strings.Contains(string(raw),"sensitive-id") { t.Fatal("unsafe transport or audit retention") }
 }
 
 func TestRetriesIdempotencyAndPHIRedaction(t *testing.T) {

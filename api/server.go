@@ -22,6 +22,8 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+ "errors"
+ "io"
 	"net/http"
 	"sort"
 	"strings"
@@ -40,6 +42,8 @@ type MountOptions struct {
 	Prefix           string   // Optional URL prefix such as "/api/fhir"
 	PredefinedGuides []string // Guide packs to import (e.g. ["all"] or ["core", "eclaims"])
 	RoutesFile       string   // Optional YAML/JSON RoutePack file path
+	AllowConfigurationWrites bool // Allow HTTP clients to change mappings and routes.
+	AllowSourceVerification bool // Allow verification to read an imported route's configured source table.
 	EnableUI         bool     // Serve Studio UI at / and /ui/ (default false if omitted unless configured)
 }
 
@@ -48,6 +52,8 @@ type MountOptions struct {
 type Server struct {
 	Adapter *engine.FHIRAdapter
 	mux     *http.ServeMux
+	options MountOptions
+	crossOrigin *http.CrossOriginProtection
 
 	mu           sync.RWMutex
 	imported     []routes.RouteSpec
@@ -61,6 +67,8 @@ func NewServer(adapter *engine.FHIRAdapter) *Server {
 	s := &Server{
 		Adapter:      adapter,
 		mux:          http.NewServeMux(),
+		crossOrigin: http.NewCrossOriginProtection(),
+		options: MountOptions{EnableUI:true},
 		byID:         make(map[string]routes.RouteSpec),
 		byMethodPath: make(map[string]routes.RouteSpec),
 		byPath:       make(map[string][]routes.RouteSpec),
@@ -76,6 +84,7 @@ func Mount(mux *http.ServeMux, adapter *engine.FHIRAdapter, opts MountOptions) (
 		return nil, fmt.Errorf("mux is required")
 	}
 	srv := NewServer(adapter)
+	srv.options = opts
 	if len(opts.PredefinedGuides) > 0 {
 		if err := srv.ImportPredefinedRoutes(opts.PredefinedGuides...); err != nil {
 			return nil, err
@@ -97,6 +106,13 @@ func Mount(mux *http.ServeMux, adapter *engine.FHIRAdapter, opts MountOptions) (
 
 // ServeHTTP dispatches incoming HTTP requests to built-in or imported predefined routes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control","no-store")
+	w.Header().Set("X-Content-Type-Options","nosniff")
+	w.Header().Set("Referrer-Policy","no-referrer")
+	if err := s.crossOrigin.Check(r); err != nil { writeError(w,http.StatusForbidden,"cross-origin request denied"); return }
+	if len(r.URL.Path) > 2048 { writeError(w,http.StatusRequestURITooLong,"path too long"); return }
+	if r.ContentLength > maxRequestBytes { writeError(w,http.StatusRequestEntityTooLarge,"request body too large"); return }
+	r.Body = http.MaxBytesReader(w,r.Body,maxRequestBytes)
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -224,13 +240,11 @@ func (s *Server) handleMappings(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"mappings": s.Adapter.Mapper().ListSpecs()})
 	case http.MethodPost:
+		if !s.options.AllowConfigurationWrites { writeError(w,http.StatusForbidden,"remote mapping registration is disabled"); return }
 		var body struct {
 			Spec string `json:"spec"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
+		if !decodeBody(w,r,&body) { return }
 		spec, err := s.Adapter.RegisterMapping([]byte(body.Spec))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -264,15 +278,13 @@ func (s *Server) handleRoutesImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	if !s.options.AllowConfigurationWrites { writeError(w,http.StatusForbidden,"remote route import is disabled"); return }
 	var req struct {
 		Pack   string   `json:"pack"`
 		Guides []string `json:"guides"`
 		Spec   string   `json:"spec"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	if !decodeBody(w,r,&req) { return }
 
 	switch {
 	case req.Spec != "":
@@ -312,11 +324,8 @@ func (s *Server) handleToFHIR(w http.ResponseWriter, r *http.Request) {
 		Mapping string         `json:"mapping"`
 		Record  map[string]any `json:"record"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	res, err := s.Adapter.ToFHIR(req.Mapping, req.Record)
+	if !decodeBody(w,r,&req) { return }
+	res, err := s.Adapter.ToFHIRContext(r.Context(),req.Mapping, req.Record)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -333,10 +342,7 @@ func (s *Server) handleFromFHIR(w http.ResponseWriter, r *http.Request) {
 		Mapping  string         `json:"mapping"`
 		Resource map[string]any `json:"resource"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	if !decodeBody(w,r,&req) { return }
 	out, err := s.Adapter.FromFHIR(req.Mapping, req.Resource)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
@@ -356,20 +362,12 @@ func (s *Server) handleValidate(w http.ResponseWriter, r *http.Request) {
 		Profile  string           `json:"profile"`
 		Resource map[string]any   `json:"resource"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	if !decodeBody(w,r,&req) { return }
 	guide := req.Guide
 	if guide == "" {
 		guide = profiles.GuideCore
 	}
-	var res any
-	if req.Resource["resourceType"] == "Bundle" {
-		res = s.Adapter.Validator().ValidateBundle(guide, req.Version, req.Resource)
-	} else {
-		res = s.Adapter.Validator().ValidateResource(guide, req.Version, req.Profile, req.Resource)
-	}
+	res := s.Adapter.Validator().ValidateContext(r.Context(),guide,req.Version,req.Profile,req.Resource)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -384,11 +382,8 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 		ResolveRefs bool                `json:"resolve_refs"`
 		Items       []engine.BundleItem `json:"items"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	bundle, valRes, err := s.Adapter.ComposeBundle(engine.BundleOptions{
+	if !decodeBody(w,r,&req) { return }
+	bundle, valRes, err := s.Adapter.ComposeBundleContext(r.Context(),engine.BundleOptions{
 		Type:        req.Type,
 		UseUUIDs:    req.UseUUIDs,
 		ResolveRefs: req.ResolveRefs,
@@ -420,11 +415,8 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var suite verify.VerifySuite
-	if err := json.NewDecoder(r.Body).Decode(&suite); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if suite.Database != nil && (suite.Database.DSN != "" || suite.Database.DataFile != "") {
+	if !decodeBody(w,r,&suite) { return }
+	if suite.Database != nil {
 		writeError(w, http.StatusBadRequest, "external database DSN/data_file cannot be supplied over HTTP; configure Adapter.SourceConnector or pass inline records")
 		return
 	}
@@ -433,12 +425,32 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	runner := verify.NewRunner(verify.Options{
-		Handler:   s,
-		Adapter:   s.Adapter,
-		Connector: s.Adapter.SourceConnector(),
-		Routes:    s.AllRoutes(),
-	})
+	// HTTP verification can invoke only imported data routes. The CLI runner is
+	// the trusted entry point for arbitrary paths, tables and database connections.
+	available := s.ImportedRoutes()
+	byID := make(map[string]routes.RouteSpec,len(available))
+	for _, rt := range available { byID[rt.ID] = rt }
+	opts := verify.Options{Handler:s, Adapter:s.Adapter, Routes:available}
+	total := 0
+	for i := range suite.Cases {
+		tc := &suite.Cases[i]
+		rt, ok := byID[tc.RouteID]
+		if !ok || tc.Path != "" || tc.Method != "" || (tc.Expect.ReverseRouteID != "" && byID[tc.Expect.ReverseRouteID].Mode != routes.ModeFromFHIR) {
+			writeError(w,http.StatusBadRequest,"verification requires imported route IDs"); return
+		}
+		n := len(tc.Records)
+		if n == 0 {
+			if !s.options.AllowSourceVerification || rt.SourceTable == "" || (tc.Table != "" && tc.Table != rt.SourceTable) {
+				writeError(w,http.StatusForbidden,"source verification is disabled for this table"); return
+			}
+			if tc.Limit <= 0 { tc.Limit = 100 }
+			opts.Connector = s.Adapter.SourceConnector()
+			n = tc.Limit
+		}
+		if n > 200-total { writeError(w,http.StatusBadRequest,"HTTP verification is limited to 200 records"); return }
+		total += n
+	}
+	runner := verify.NewRunner(opts)
 	report, err := runner.RunSuite(r.Context(), &suite)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
@@ -496,10 +508,7 @@ func (s *Server) handleDispatch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt routes.RouteSpec) {
 	var body map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
-		return
-	}
+	if !decodeBody(w,r,&body) { return }
 
 	switch rt.Mode {
 	case routes.ModeToFHIR:
@@ -507,7 +516,7 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 		if wrapped, ok := body["record"].(map[string]any); ok && len(body) <= 2 {
 			rec = wrapped
 		}
-		res, err := s.Adapter.ToFHIR(rt.Mapping, rec)
+		res, err := s.Adapter.ToFHIRContext(r.Context(),rt.Mapping, rec)
 		if err != nil {
 			writeError(w, http.StatusUnprocessableEntity, err.Error())
 			return
@@ -539,12 +548,7 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 		if guide == "" {
 			guide = profiles.GuideCore
 		}
-		var valRes any
-		if resPayload["resourceType"] == "Bundle" {
-			valRes = s.Adapter.Validator().ValidateBundle(guide, rt.Version, resPayload)
-		} else {
-			valRes = s.Adapter.Validator().ValidateResource(guide, rt.Version, rt.Profile, resPayload)
-		}
+		valRes := s.Adapter.Validator().ValidateContext(r.Context(),guide,rt.Version,rt.Profile,resPayload)
 		writeJSON(w, http.StatusOK, valRes)
 
 	case routes.ModeBundle:
@@ -556,7 +560,7 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 			return
 		}
 		bType, _ := body["type"].(string)
-		bundle, valRes, err := s.Adapter.ComposeBundle(engine.BundleOptions{
+		bundle, valRes, err := s.Adapter.ComposeBundleContext(r.Context(),engine.BundleOptions{
 			Type:        bType,
 			UseUUIDs:    true,
 			ResolveRefs: true,
@@ -569,7 +573,9 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 	}
 }
 
-func (s *Server) handleUI(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
+	if !s.options.EnableUI { http.NotFound(w, r); return }
+	w.Header().Set("X-Frame-Options","DENY")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(ui.IndexHTML))
@@ -583,4 +589,17 @@ func writeJSON(w http.ResponseWriter, code int, payload any) {
 
 func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{"error": msg})
+}
+
+const maxRequestBytes = 4 << 20
+
+func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	d := json.NewDecoder(r.Body)
+	err := d.Decode(dst)
+	if err == nil {
+		if _, err = d.Token(); err == io.EOF { return true }
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err,&tooLarge) { writeError(w,http.StatusRequestEntityTooLarge,"request body too large") } else { writeError(w,http.StatusBadRequest,"expected a single JSON object") }
+	return false
 }

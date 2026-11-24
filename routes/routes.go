@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+ "net/url"
+ "path"
 	"os"
 	"strings"
 
@@ -144,6 +146,13 @@ func ValidatePack(pack *RoutePack, reg *profiles.Registry) error {
 		}
 
 		fullPath := JoinPath(prefix, r.Path)
+		if len(fullPath) > 256 || strings.ContainsAny(fullPath, "%?#\\\\") || path.Clean(fullPath) != fullPath {
+			return fmt.Errorf("route %q requires a clean local path of at most 256 bytes", r.ID)
+		}
+		if _,err := url.ParseRequestURI(fullPath); err != nil { return fmt.Errorf("invalid route path") }
+		for _, builtin := range BuiltinAdapterRoutes() {
+			if fullPath == builtin.Path || fullPath == "/" || strings.HasPrefix(fullPath,PathUI) { return fmt.Errorf("route path %q is reserved",fullPath) }
+		}
 		key := method + " " + fullPath
 		if seenPaths[key] {
 			return fmt.Errorf("duplicate route method+path %q in pack %q", key, pack.Name)
@@ -191,10 +200,12 @@ func JoinPath(prefix, path string) string {
 // SuggestClosestPath returns the closest candidate path to target using edit distance
 // so 404 responses can guide callers who mistyped a predefined route.
 func SuggestClosestPath(target string, candidates []string) string {
+	if len(target)>256 { return "" }
 	best := ""
 	bestDist := 1 << 30
 	cleanTarget := strings.ToLower(strings.TrimSpace(target))
 	for _, c := range candidates {
+		if len(c)>256 { continue }
 		d := levenshtein(cleanTarget, strings.ToLower(c))
 		if d < bestDist {
 			bestDist = d

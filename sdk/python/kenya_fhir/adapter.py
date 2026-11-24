@@ -7,10 +7,16 @@ Supports both:
 
 from __future__ import annotations
 
+import copy
+import ipaddress
 import json
 import os
 import re
+import subprocess
+import threading
+import urllib.parse
 import urllib.request
+import weakref
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -76,52 +82,6 @@ EXTENSION_URLS: Dict[str, str] = {
     "personWithDisability": "https://fhir.dha.go.ke/core/StructureDefinition/person-with-disability-extension",
 }
 
-VALID_GENDERS = {"male", "female", "other", "unknown"}
-VALID_FM_STATUS = {"active", "cancelled", "draft", "entered-in-error"}
-VALID_CLAIM_USE = {"claim", "preauthorization", "predetermination"}
-VALID_ENCOUNTER_STATUS = {
-    "planned",
-    "arrived",
-    "triaged",
-    "in-progress",
-    "onleave",
-    "finished",
-    "cancelled",
-    "entered-in-error",
-    "unknown",
-}
-VALID_MEDREQ_STATUS = {
-    "active",
-    "on-hold",
-    "cancelled",
-    "completed",
-    "entered-in-error",
-    "stopped",
-    "draft",
-    "unknown",
-}
-VALID_MEDREQ_INTENT = {
-    "proposal",
-    "plan",
-    "order",
-    "original-order",
-    "reflex-order",
-    "filler-order",
-    "instance-order",
-    "option",
-}
-VALID_BUNDLE_TYPES = {
-    "document",
-    "message",
-    "transaction",
-    "transaction-response",
-    "batch",
-    "batch-response",
-    "history",
-    "searchset",
-    "collection",
-}
-
 PREDEFINED_ROUTES: Dict[str, str] = {
     "core.patient.to_fhir": "/v1/core/patients",
     "core.patient.from_fhir": "/v1/core/patients/reverse",
@@ -175,6 +135,28 @@ DEFAULT_CONCEPT_MAPS: Dict[str, Dict[str, Dict[str, str]]] = {
         "oral": {"system": "http://terminology.hl7.org/CodeSystem/claim-type", "code": "oral", "display": "Oral"},
     },
 }
+
+
+DEFAULT_CONCEPT_MAPS["eclaims-claim-type"] = {
+    key: {**coding, "system": "https://fhir.dha.go.ke/terminology/CodeSystem/claim-type-cs"}
+    for key, coding in DEFAULT_CONCEPT_MAPS["sha-claim-type"].items()
+}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _stop_validator(process):
+    process.terminate()
+    process.stdin.close()
+    process.stdout.close()
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 @dataclass
@@ -278,14 +260,20 @@ def _coerce_scalar(v: str) -> Any:
 
 
 def _parse_path(path: str) -> List[Dict[str, Any]]:
+    if len(path) > 1024 or path.count(".") >= 64:
+        raise ValueError("Mapping path exceeds size limit")
     segs = []
     for part in path.split("."):
         m = re.match(r"^([^\[]+)\[([^\]]+)\]$", part)
         if m:
             name, inner = m.group(1), m.group(2)
             if inner.isdigit():
+                if int(inner) > 1023:
+                    raise ValueError("Mapping array index exceeds 1023")
                 segs.append({"name": name, "index": int(inner), "slice": None})
             else:
+                if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", inner):
+                    raise ValueError("Invalid mapping slice name")
                 segs.append({"name": name, "index": None, "slice": inner})
         else:
             segs.append({"name": part, "index": None, "slice": None})
@@ -474,6 +462,7 @@ class FHIRAdapter:
         mappings: Optional[str] = None,
         strict: bool = False,
         engine_url: Optional[str] = None,
+        api_token: Optional[str] = None,
     ) -> None:
         """Initialize a Kenya FHIR adapter.
 
@@ -490,6 +479,22 @@ class FHIRAdapter:
         self.version = version
         self.strict = strict
         self.engine_url = engine_url.rstrip("/") if engine_url else None
+        if self.engine_url:
+            parsed = urllib.parse.urlsplit(self.engine_url)
+            host = parsed.hostname
+            try:
+                local = ipaddress.ip_address(host or "").is_loopback
+            except ValueError:
+                local = host == "localhost"
+            if not host or parsed.username is not None or parsed.query or parsed.fragment or not (
+                parsed.scheme == "https" or (local and parsed.scheme == "http")
+            ):
+                raise ValueError("The engine URL requires HTTPS outside loopback")
+        self._http = urllib.request.build_opener(_NoRedirect())
+        self._api_token = api_token
+        self._validator = None
+        self._cleanup = None
+        self._lock = threading.Lock()
         self.specs: Dict[str, Dict[str, Any]] = {}
         self.concept_maps: Dict[str, Dict[str, Dict[str, str]]] = {
             k: dict(v) for k, v in DEFAULT_CONCEPT_MAPS.items()
@@ -523,10 +528,13 @@ class FHIRAdapter:
     def to_fhir(self, mapping_name: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """Transform an application dictionary into a Kenya-profiled FHIR R4 resource."""
         if self.engine_url:
-            return self._post_json(
+            result = self._post_json(
                 f"{self.engine_url}/v1/transform/to-fhir",
                 {"mapping": mapping_name, "record": data},
-            )["resource"]
+            )
+            if self.strict and not result.get("validation", {}).get("valid"):
+                raise ValueError("Resource failed Kenya FHIR profile validation")
+            return result["resource"]
 
         if mapping_name not in self.specs:
             raise KeyError(f"Mapping {mapping_name!r} is not registered")
@@ -547,7 +555,7 @@ class FHIRAdapter:
             out["meta"] = {"profile": [profile_url]}
 
         for path, val in (spec.get("defaults") or {}).items():
-            _set_path(out, path, val)
+            _set_path(out, path, copy.deepcopy(val))
 
         for field_name, cfg in (spec.get("fields") or {}).items():
             raw_val = _lookup_source(data, field_name)
@@ -567,7 +575,7 @@ class FHIRAdapter:
                 target = rule["target"]
                 transform = rule.get("transform", "")
                 transformed = self._forward_transform(val, transform, rule)
-                _set_path(out, target, transformed, system=rule.get("system"))
+                _set_path(out, target, copy.deepcopy(transformed), system=rule.get("system"))
 
         id_field = spec.get("id_field")
         if "id" not in out and id_field:
@@ -634,204 +642,48 @@ class FHIRAdapter:
         guide: Optional[str] = None,
     ) -> ValidationResult:
         """Validate a FHIR R4 resource or Bundle against the configured Kenya DHA guide."""
-        if self.engine_url:
-            raw = self._post_json(
-                f"{self.engine_url}/v1/validate",
-                {
-                    "guide": guide or self.guide,
-                    "version": self.version,
-                    "profile": profile or "",
-                    "resource": resource,
-                },
-            )
-            issues = raw.get("issues") or []
-            errors = [i["message"] for i in issues if i.get("severity") == "error"]
-            warnings = [i["message"] for i in issues if i.get("severity") in {"warning", "information"}]
-            return ValidationResult(
-                valid=bool(raw.get("valid", False)),
-                guide=raw.get("guide", guide or self.guide),
-                version=raw.get("guide_version", self.version),
-                status=raw.get("guide_status", "active"),
-                errors=errors,
-                warnings=warnings,
-            )
-
-        target_guide = guide or self.guide
-        meta = KENYA_GUIDE_METADATA.get(target_guide)
-        if meta is None:
-            raise ValueError(f"Unsupported Kenya DHA guide: {target_guide!r}")
-
-        errors: List[str] = []
-        warnings: List[str] = []
-
-        if meta["status"] == "draft":
-            warnings.append(f"Guide {target_guide} v{meta['version']} is draft")
-        if meta["not_for_publication"]:
-            warnings.append(f"Package {meta['package']} is a CI build (notForPublication=true)")
-
-        rt = resource.get("resourceType")
-        if not rt:
-            errors.append("Missing resourceType")
-            return ValidationResult(
-                valid=False,
-                guide=target_guide,
-                version=meta["version"],
-                status=meta["status"],
-                errors=errors,
-                warnings=warnings,
-            )
-
-        if rt == "Bundle":
-            self._validate_bundle(resource, target_guide, errors, warnings)
-            return ValidationResult(
-                valid=len(errors) == 0,
-                guide=target_guide,
-                version=meta["version"],
-                status=meta["status"],
-                errors=errors,
-                warnings=warnings,
-            )
-
-        prof_name = profile or ""
-        if not prof_name:
-            profs = (resource.get("meta") or {}).get("profile") or []
-            if profs:
-                prof_name = str(profs[0])
-
-        if rt == "Patient" and ("kenya-core-patient" in prof_name or target_guide == "core"):
-            self._validate_patient(resource, errors)
-        elif rt == "Claim":
-            self._validate_claim(resource, errors)
-        elif rt == "Condition":
-            self._validate_condition(resource, errors)
-        elif rt == "MedicationRequest":
-            self._validate_medication_request(resource, errors)
-        elif rt == "Encounter":
-            self._validate_encounter(resource, errors)
-
+        target = guide or self.guide
+        if target not in KENYA_GUIDE_METADATA:
+            raise ValueError(f"Unknown guide {target!r}")
+        version = self.version if target == self.guide else KENYA_GUIDE_METADATA[target]["version"]
+        payload = {"guide": target, "version": version, "profile": profile or "", "resource": resource}
+        raw = self._post_json(f"{self.engine_url}/v1/validate", payload) if self.engine_url else self._validate_local(payload)
+        issues = raw.get("issues") or []
         return ValidationResult(
-            valid=len(errors) == 0,
-            guide=target_guide,
-            version=meta["version"],
-            status=meta["status"],
-            errors=errors,
-            warnings=warnings,
+            valid=raw.get("valid") is True, guide=raw.get("guide", target),
+            version=raw.get("guide_version", version), status=raw.get("guide_status", ""),
+            errors=[i["message"] for i in issues if i["severity"] in {"error", "fatal"}],
+            warnings=[i["message"] for i in issues if i["severity"] in {"warning", "information"}],
         )
 
-    def _validate_patient(self, resource: Dict[str, Any], errors: List[str]) -> None:
-        if not resource.get("id"):
-            errors.append("Patient.id is mandatory in kenya-core-patient")
-        if not resource.get("identifier"):
-            errors.append("Patient.identifier (min=1) is mandatory")
-        names = resource.get("name") or []
-        if not names:
-            errors.append("Patient.name (min=1) is mandatory")
-        else:
-            for idx, nm in enumerate(names):
-                if not isinstance(nm, dict):
-                    errors.append(f"Patient.name[{idx}] must be a HumanName object")
-                    continue
-                if not nm.get("family"):
-                    errors.append(f"Patient.name[{idx}].family (min=1) is mandatory")
-                if not nm.get("given"):
-                    errors.append(f"Patient.name[{idx}].given (min=1) is mandatory")
-        gender = resource.get("gender")
-        if not gender:
-            errors.append("Patient.gender (min=1) is mandatory")
-        elif gender not in VALID_GENDERS:
-            errors.append(f"Patient.gender {gender!r} not in administrative-gender-vs")
-        birth_date = resource.get("birthDate")
-        if not birth_date:
-            errors.append("Patient.birthDate (min=1) is mandatory")
-        else:
-            try:
-                _normalize_date(str(birth_date))
-            except ValueError:
-                errors.append(f"Patient.birthDate {birth_date!r} is not a valid FHIR date")
+    def _validate_local(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        line = json.dumps(payload, allow_nan=False).encode() + b"\n"
+        if len(line) > 4 << 20:
+            raise ValueError("Validation request exceeds 4 MiB")
+        with self._lock:
+            if self._validator is None or self._validator.poll() is not None:
+                if self._cleanup:
+                    self._cleanup()
+                binary = os.environ.get("KENYA_FHIR_CLI") or "kenya-fhir"
+                try:
+                    self._validator = subprocess.Popen([binary, "validate-stream"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                except FileNotFoundError as exc:
+                    raise RuntimeError("Install the kenya-fhir CLI or configure engine_url for local profile validation") from exc
+                self._cleanup = weakref.finalize(self, _stop_validator, self._validator)
+            self._validator.stdin.write(line)
+            self._validator.stdin.flush()
+            reply = self._validator.stdout.readline((8 << 20) + 1)
+            if not reply.endswith(b"\n") or len(reply) > 8 << 20:
+                self._cleanup()
+                raise RuntimeError("Incomplete or oversized validator response")
+            return json.loads(reply)
 
-    def _validate_claim(self, resource: Dict[str, Any], errors: List[str]) -> None:
-        status = resource.get("status")
-        if not status:
-            errors.append("Claim.status (min=1) is mandatory")
-        elif status not in VALID_FM_STATUS:
-            errors.append(f"Claim.status {status!r} not in fm-status")
-        use = resource.get("use")
-        if not use:
-            errors.append("Claim.use (min=1) is mandatory")
-        elif use not in VALID_CLAIM_USE:
-            errors.append(f"Claim.use {use!r} not in claim-use")
-        for req_field in ("type", "patient", "created", "provider", "priority"):
-            if not resource.get(req_field):
-                errors.append(f"Claim.{req_field} (min=1) is mandatory")
-
-    def _validate_condition(self, resource: Dict[str, Any], errors: List[str]) -> None:
-        if not resource.get("code"):
-            errors.append("Condition.code (min=1) is mandatory")
-        if not resource.get("subject"):
-            errors.append("Condition.subject (min=1) is mandatory")
-
-    def _validate_medication_request(self, resource: Dict[str, Any], errors: List[str]) -> None:
-        status = resource.get("status")
-        if not status:
-            errors.append("MedicationRequest.status (min=1) is mandatory")
-        elif status not in VALID_MEDREQ_STATUS:
-            errors.append(f"MedicationRequest.status {status!r} not in medicationrequest-status")
-        intent = resource.get("intent")
-        if not intent:
-            errors.append("MedicationRequest.intent (min=1) is mandatory")
-        elif intent not in VALID_MEDREQ_INTENT:
-            errors.append(f"MedicationRequest.intent {intent!r} not in medicationrequest-intent")
-        if not resource.get("subject"):
-            errors.append("MedicationRequest.subject (min=1) is mandatory")
-
-    def _validate_encounter(self, resource: Dict[str, Any], errors: List[str]) -> None:
-        status = resource.get("status")
-        if not status:
-            errors.append("Encounter.status (min=1) is mandatory")
-        elif status not in VALID_ENCOUNTER_STATUS:
-            errors.append(f"Encounter.status {status!r} not in encounter-status")
-        if not resource.get("class"):
-            errors.append("Encounter.class (min=1) is mandatory")
-        if not resource.get("subject"):
-            errors.append("Encounter.subject (min=1) is mandatory")
-
-    def _validate_bundle(
-        self,
-        bundle: Dict[str, Any],
-        target_guide: str,
-        errors: List[str],
-        warnings: List[str],
-    ) -> None:
-        btype = bundle.get("type")
-        if not btype:
-            errors.append("Bundle.type is required")
-            return
-        if btype not in VALID_BUNDLE_TYPES:
-            errors.append(f"Invalid Bundle.type {btype!r}")
-            return
-        entries = bundle.get("entry") or []
-        if not entries:
-            warnings.append("Bundle contains no entries")
-            return
-        if btype == "document":
-            first_res = (entries[0] or {}).get("resource") or {}
-            if first_res.get("resourceType") != "Composition":
-                errors.append("FHIR document Bundle must start with a Composition resource")
-        if btype == "message":
-            first_res = (entries[0] or {}).get("resource") or {}
-            if first_res.get("resourceType") != "MessageHeader":
-                errors.append("FHIR message Bundle must start with a MessageHeader resource")
-        for idx, entry in enumerate(entries):
-            if btype in {"transaction", "batch"}:
-                req = (entry or {}).get("request") or {}
-                if not req.get("method") or not req.get("url"):
-                    errors.append(f"Bundle.entry[{idx}].request must specify method and url")
-            res = (entry or {}).get("resource")
-            if not isinstance(res, dict):
-                errors.append(f"Bundle.entry[{idx}].resource is missing")
-                continue
-            sub = self.validate(res, guide=target_guide)
-            errors.extend(f"entry[{idx}]: {e}" for e in sub.errors)
+    def close(self) -> None:
+        """Release the local validator process and its compiled profiles."""
+        with self._lock:
+            if self._cleanup:
+                self._cleanup()
+            self._validator = None
 
     def _forward_transform(self, val: Any, transform: str, rule: Dict[str, Any]) -> Any:
         cmap_name = rule.get("concept_map")
@@ -917,22 +769,22 @@ class FHIRAdapter:
             return val.get("value")
         return val
 
-    @staticmethod
-    def _post_json(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+    def _post_json(self, url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self._request_json(url, json.dumps(payload, allow_nan=False).encode())
 
-    @staticmethod
-    def _get_json(url: str) -> Dict[str, Any]:
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+    def _get_json(self, url: str) -> Dict[str, Any]:
+        return self._request_json(url, None)
+
+    def _request_json(self, url: str, data: Optional[bytes]) -> Dict[str, Any]:
+        headers = {"Content-Type": "application/json"}
+        if self._api_token:
+            headers["Authorization"] = "Bearer " + self._api_token
+        req = urllib.request.Request(url, data=data, headers=headers)
+        with self._http.open(req, timeout=30) as resp:
+            body = resp.read((8 << 20) + 1)
+        if len(body) > 8 << 20:
+            raise ValueError("Engine response exceeds 8 MiB")
+        return json.loads(body)
 
     def list_routes(self) -> Dict[str, Any]:
         """Return built-in and predefined routes (from remote engine or local catalog)."""

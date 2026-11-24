@@ -81,6 +81,11 @@ func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]a
 		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
 	}
 
+	return e.Transform(spec,source)
+}
+
+// Transform applies a particular mapping so callers can validate against that same revision.
+func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string]any,error) {
 	profileTarget := spec.Profile
 	if profileTarget == "" {
 		profileTarget = spec.Resource
@@ -88,7 +93,7 @@ func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]a
 	prof, _, err := e.profiles.ResolveProfile(spec.Guide, spec.Version, profileTarget)
 	if err != nil {
 		// Allow pure base resource fallback if guide has no specific profile registered for this resource
-		if spec.Resource == "" {
+		if spec.Profile != "" || spec.Resource == "" {
 			return nil, err
 		}
 	}
@@ -101,8 +106,10 @@ func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]a
 		"resourceType": resType,
 	}
 	if prof != nil && prof.CanonicalURL != "" {
+		canonical := prof.CanonicalURL
+		if el := prof.Elements[resType+".meta.profile"]; el.DeclaredCanonical != "" { canonical = el.DeclaredCanonical }
 		out["meta"] = map[string]any{
-			"profile": []any{prof.CanonicalURL},
+			"profile": []any{canonical},
 		}
 	}
 
@@ -113,7 +120,7 @@ func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]a
 	}
 	sort.Strings(defaultPaths)
 	for _, path := range defaultPaths {
-		if err := setPathValue(out, path, spec.Defaults[path], prof, ""); err != nil {
+		if err := setPathValue(out, path, cloneValue(spec.Defaults[path]), prof, ""); err != nil {
 			return nil, fmt.Errorf("applying default %q: %w", path, err)
 		}
 	}
@@ -148,7 +155,7 @@ func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]a
 			if err != nil {
 				return nil, fmt.Errorf("field %q -> %q: %w", fieldName, rule.Target, err)
 			}
-			if err := setPathValue(out, rule.Target, transformed, prof, rule.System); err != nil {
+			if err := setPathValue(out, rule.Target, cloneValue(transformed), prof, rule.System); err != nil {
 				return nil, fmt.Errorf("setting %q: %w", rule.Target, err)
 			}
 		}
@@ -496,7 +503,9 @@ type pathSegment struct {
 }
 
 func parsePath(path string) ([]pathSegment, error) {
+	if len(path)>1024 { return nil, fmt.Errorf("mapping path exceeds 1024 bytes") }
 	parts := strings.Split(path, ".")
+	if len(parts)>64 { return nil, fmt.Errorf("mapping path exceeds 64 segments") }
 	segs := make([]pathSegment, 0, len(parts))
 	for _, part := range parts {
 		if part == "" {
@@ -508,14 +517,16 @@ func parsePath(path string) ([]pathSegment, error) {
 			continue
 		}
 		rb := strings.Index(part, "]")
-		if rb < lb {
+		if lb == 0 || rb != len(part)-1 || rb <= lb+1 {
 			return nil, fmt.Errorf("malformed bracket in path %q", path)
 		}
 		name := part[:lb]
 		inner := part[lb+1 : rb]
 		if idx, err := strconv.Atoi(inner); err == nil {
+			if idx < 0 || idx > 1023 { return nil, fmt.Errorf("array index outside 0..1023 in %q",path) }
 			segs = append(segs, pathSegment{name: name, hasIndex: true, index: idx})
 		} else {
+			if !sliceNamePattern.MatchString(inner) { return nil, fmt.Errorf("invalid slice name in %q",path) }
 			segs = append(segs, pathSegment{name: name, sliceName: inner})
 		}
 	}
@@ -707,4 +718,17 @@ func resolveSliceDiscriminator(prof *profiles.ProfileDefinition, resType, fieldN
 		return "system", sys
 	}
 	return "system", ""
+}
+
+var sliceNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		m := make(map[string]any,len(x)); for k, value := range x { m[k] = cloneValue(value) }; return m
+	case []any:
+		a := make([]any,len(x)); for i, value := range x { a[i] = cloneValue(value) }; return a
+	case []string: return append([]string(nil),x...)
+	default: return v
+	}
 }

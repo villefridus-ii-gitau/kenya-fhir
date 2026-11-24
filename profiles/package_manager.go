@@ -100,6 +100,8 @@ type rawElement struct {
 	Min         *int   `json:"min"`
 	Max         string `json:"max"`
 	MustSupport bool   `json:"mustSupport"`
+	FixedCanonical string `json:"fixedCanonical"`
+ PatternCanonical string `json:"patternCanonical"`
 	PatternURI  string `json:"patternUri"`
 	FixedURI    string `json:"fixedUri"`
 	FixedCode   string `json:"fixedCode"`
@@ -126,16 +128,19 @@ func (pm *PackageManager) FetchOfficialPackage(ctx context.Context, guide GuideI
 		return nil, err
 	}
 
-	var raw []byte
+	if !filepath.IsLocal(string(desc.ID)) || filepath.Base(string(desc.ID)) != string(desc.ID) || filepath.Base(desc.Version) != desc.Version {
+		return nil, fmt.Errorf("invalid package cache name")
+	}
+	cachePath := filepath.Join(pm.CacheDir, fmt.Sprintf("%s-%s.tgz", desc.ID, desc.Version))
 	if pm.CacheDir != "" {
-		cachePath := filepath.Join(pm.CacheDir, fmt.Sprintf("%s-%s.tgz", desc.ID, desc.Version))
-		if data, readErr := os.ReadFile(cachePath); readErr == nil && len(data) > 0 {
-			raw = data
+		if file, openErr := os.Open(cachePath); openErr == nil {
+			result, err := pm.LoadFromTarGz(desc.ID, file, desc.SHA256)
+			file.Close()
+			if err == nil { return result, nil }
 		}
 	}
 
-	if len(raw) == 0 {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, desc.DownloadURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, desc.DownloadURL, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -147,30 +152,47 @@ func (pm *PackageManager) FetchOfficialPackage(ctx context.Context, guide GuideI
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("unexpected HTTP status %d fetching %s", resp.StatusCode, desc.DownloadURL)
 		}
-		raw, err = io.ReadAll(resp.Body)
+		raw, err := readLimited(resp.Body, maxArchiveSize)
 		if err != nil {
 			return nil, err
 		}
-		if pm.CacheDir != "" {
-			_ = os.MkdirAll(pm.CacheDir, 0o755)
-			cachePath := filepath.Join(pm.CacheDir, fmt.Sprintf("%s-%s.tgz", desc.ID, desc.Version))
-			_ = os.WriteFile(cachePath, raw, 0o644)
-		}
-	}
-
-	return pm.LoadFromTarGz(desc.ID, bytes.NewReader(raw), desc.SHA256)
+	result, err := pm.loadArchive(desc.ID, raw, desc.SHA256)
+	if err != nil || pm.CacheDir == "" { return result, err }
+	if err := os.MkdirAll(pm.CacheDir, 0o700); err != nil { return nil, err }
+	f, err := os.CreateTemp(pm.CacheDir, ".package-*.tgz")
+	if err != nil { return nil, err }
+	defer os.Remove(f.Name())
+	_, err = f.Write(raw)
+	closeErr := f.Close()
+	if err != nil { return nil, err }
+	if closeErr != nil { return nil, closeErr }
+	if err := os.Rename(f.Name(), cachePath); err != nil { return nil, err }
+	return result, nil
 }
 
 // LoadFromTarGz parses an HL7 FHIR NPM package.tgz stream, optionally verifies SHA-256,
 // registers its StructureDefinitions, and records upstream issues without altering official resources.
 func (pm *PackageManager) LoadFromTarGz(guide GuideID, r io.Reader, expectedSHA256 string) (*PackageLoadResult, error) {
-	raw, err := io.ReadAll(r)
+	raw, err := readLimited(r, maxArchiveSize)
 	if err != nil {
 		return nil, fmt.Errorf("reading package archive: %w", err)
 	}
+	return pm.loadArchive(guide, raw, expectedSHA256)
+}
+
+const maxArchiveSize = 16 << 20
+const maxExpandedSize = 96 << 20
+
+func readLimited(r io.Reader, n int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, n+1))
+	if int64(len(data)) > n { return nil, fmt.Errorf("FHIR package exceeds %d bytes", n) }
+	return data, err
+}
+
+func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 string) (*PackageLoadResult, error) {
 	sum := sha256.Sum256(raw)
 	actualSHA := hex.EncodeToString(sum[:])
-	checksumMatched := expectedSHA256 == "" || strings.EqualFold(expectedSHA256, actualSHA)
+	checksumMatched := strings.EqualFold(expectedSHA256, actualSHA)
 	if expectedSHA256 != "" && !checksumMatched {
 		return nil, fmt.Errorf("package checksum mismatch for %s: expected %s, got %s", guide, expectedSHA256, actualSHA)
 	}
@@ -182,8 +204,10 @@ func (pm *PackageManager) LoadFromTarGz(guide GuideID, r io.Reader, expectedSHA2
 	defer gz.Close()
 
 	files := make(map[string][]byte)
-	tr := tar.NewReader(gz)
-	for {
+	expanded := &io.LimitedReader{R: gz, N: maxExpandedSize+1}
+	tr := tar.NewReader(expanded)
+	for count := 0; ; count++ {
+		if count > 10000 { return nil, fmt.Errorf("too many FHIR package entries") }
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
@@ -191,16 +215,22 @@ func (pm *PackageManager) LoadFromTarGz(guide GuideID, r io.Reader, expectedSHA2
 		if err != nil {
 			return nil, fmt.Errorf("reading tar entry: %w", err)
 		}
+		if hdr.Size < 0 || hdr.Size > 8<<20 { return nil, fmt.Errorf("FHIR package entry too large") }
 		if hdr.Typeflag == tar.TypeReg {
+			clean := strings.TrimPrefix(hdr.Name, "./")
+			if !strings.HasPrefix(clean, "package/") || !strings.HasSuffix(clean, ".json") { continue }
+			if _, duplicate := files[clean]; duplicate { return nil, fmt.Errorf("duplicate package entry %q", clean) }
 			content, err := io.ReadAll(tr)
 			if err != nil {
 				return nil, err
 			}
-			clean := strings.TrimPrefix(hdr.Name, "./")
 			files[clean] = content
 		}
 	}
 
+	// Consume the gzip trailer and enforce the limit even on trailing members.
+	if _, err := io.Copy(io.Discard, expanded); err != nil { return nil, err }
+	if expanded.N == 0 { return nil, fmt.Errorf("expanded FHIR package exceeds size limit") }
 	pkgBytes, ok := files["package/package.json"]
 	if !ok {
 		return nil, fmt.Errorf("missing package/package.json in archive")
@@ -236,11 +266,10 @@ func (pm *PackageManager) LoadFromTarGz(guide GuideID, r io.Reader, expectedSHA2
 	}
 
 	var idx rawPackageIndex
-	if idxBytes, hasIdx := files["package/.index.json"]; hasIdx {
-		_ = json.Unmarshal(idxBytes, &idx)
-	}
-
-	loadedProfiles := 0
+	if err := json.Unmarshal(files["package/.index.json"], &idx); err != nil { return nil, fmt.Errorf("invalid package index: %w", err) }
+	if manifest.Name == "" || manifest.Version == "" || manifest.Canonical == "" || len(idx.Files) == 0 { return nil, fmt.Errorf("incomplete FHIR package manifest or index") }
+	if len(manifest.FHIRVersions) > 0 && manifest.FHIRVersions[0] != "4.0.1" { return nil, fmt.Errorf("expected FHIR R4 4.0.1 package") }
+	var definitions []*ProfileDefinition
 	for _, entry := range idx.Files {
 		if entry.URL != "" && manifest.Canonical != "" && !strings.HasPrefix(entry.URL, manifest.Canonical) {
 			issues = append(issues, UpstreamIssue{
@@ -256,9 +285,7 @@ func (pm *PackageManager) LoadFromTarGz(guide GuideID, r io.Reader, expectedSHA2
 		}
 
 		content, exists := files["package/"+entry.Filename]
-		if !exists {
-			continue
-		}
+		if !exists { return nil, fmt.Errorf("missing indexed package file %q", entry.Filename) }
 		if entry.ResourceType == "ImplementationGuide" {
 			var ig rawIG
 			if json.Unmarshal(content, &ig) == nil && ig.Status != "" {
@@ -267,11 +294,10 @@ func (pm *PackageManager) LoadFromTarGz(guide GuideID, r io.Reader, expectedSHA2
 		}
 		if entry.ResourceType == "StructureDefinition" {
 			var sd rawStructureDefinition
-			if json.Unmarshal(content, &sd) == nil && sd.ID != "" {
-				prof := structureDefToProfile(guide, manifest.Version, &sd)
-				pm.Registry.RegisterProfile(prof)
-				loadedProfiles++
+			if err := json.Unmarshal(content, &sd); err != nil || sd.ID == "" || sd.URL == "" || sd.Type == "" || sd.ResourceType != "StructureDefinition" {
+				return nil, fmt.Errorf("invalid StructureDefinition in %q", entry.Filename)
 			}
+			definitions = append(definitions, structureDefToProfile(guide, manifest.Version, &sd))
 		}
 	}
 
@@ -309,12 +335,19 @@ func (pm *PackageManager) LoadFromTarGz(guide GuideID, r io.Reader, expectedSHA2
 		Jurisdiction:       manifest.Jurisdiction,
 		ExpectedMismatches: countMismatches(issues),
 	}
-	pm.Registry.RegisterGuide(desc)
-	pm.Registry.RecordIssues(guide, issues)
+	reg := pm.Registry
+	reg.mu.Lock()
+	for _, old := range reg.byGuide[guide] { delete(reg.profiles, old.CanonicalURL) }
+	reg.byGuide[guide] = make(map[string]*ProfileDefinition, len(definitions))
+	reg.registerGuide(desc)
+	for _, p := range definitions { reg.registerProfile(p) }
+	reg.issues[guide] = append([]UpstreamIssue(nil), issues...)
+	reg.archives[guide] = &Archive{data: raw}
+	reg.mu.Unlock()
 
 	return &PackageLoadResult{
 		Descriptor:      desc,
-		LoadedProfiles:  loadedProfiles,
+		LoadedProfiles:  len(definitions),
 		ResourceCount:   len(idx.Files),
 		UpstreamIssues:  issues,
 		VerifiedSHA256:  actualSHA,
@@ -350,7 +383,10 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 			if el.Min != nil {
 				minVal = *el.Min
 			}
+			var extensionURL string
+			for _, t := range el.Type { if t.Code == "Extension" && len(t.Profile) > 0 { extensionURL = t.Profile[0] } }
 			slices[el.Path][el.SliceName] = SliceDefinition{
+				ExtensionURL: extensionURL,
 				Name:              el.SliceName,
 				DiscriminatorPath: "system",
 				Min:               minVal,
@@ -373,6 +409,7 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 			continue
 		}
 
+		if currentSliceName != "" && strings.HasPrefix(el.Path, currentSlicePath+".") { continue }
 		if !strings.HasPrefix(el.Path, currentSlicePath+".") {
 			currentSlicePath = ""
 			currentSliceName = ""
@@ -380,6 +417,8 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 
 		c := elements[el.Path]
 		c.Path = el.Path
+		c.DeclaredCanonical = el.FixedCanonical
+		if c.DeclaredCanonical == "" { c.DeclaredCanonical = el.PatternCanonical }
 		if el.Min != nil {
 			c.Min = *el.Min
 		}
@@ -412,7 +451,12 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 		elements[path] = c
 	}
 
+	extensions := make(map[string]string)
+	for name, slice := range slices[sd.Type+".extension"] {
+		if slice.ExtensionURL != "" { extensions[name] = slice.ExtensionURL }
+	}
 	return &ProfileDefinition{
+		Extensions: extensions,
 		ID:             sd.ID,
 		Guide:          guide,
 		Version:        version,

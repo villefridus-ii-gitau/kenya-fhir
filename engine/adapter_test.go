@@ -111,7 +111,7 @@ fields:
 	entries := bundle["entry"].([]any)
 	encRes := entries[1].(map[string]any)["resource"].(map[string]any)
 	subjRef := encRes["subject"].(map[string]any)["reference"].(string)
-	if subjRef != "urn:uuid:00000000-0000-4000-8000-000000000001" {
+	if subjRef != entries[0].(map[string]any)["fullUrl"] || !strings.HasPrefix(subjRef,"urn:uuid:") {
 		t.Fatalf("expected resolved urn:uuid reference, got %q", subjRef)
 	}
 

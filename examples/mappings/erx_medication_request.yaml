@@ -17,4 +17,18 @@ fields:
   medication_code:
     target: medicationCodeableConcept
     transform: codeable_concept
-    system: https://fhir.dha.go.ke/terminology/CodeSystem/kenya-medications
+    system: https://fhir.dha.go.ke/terminology/CodeSystem/generic-products-cs
+  identifiers:
+    target: identifier
+  categories:
+    target: category
+  authored_on:
+    target: authoredOn
+  requester:
+    target: requester
+  dosage_instructions:
+    target: dosageInstruction
+  dispense_request:
+    target: dispenseRequest
+  medication_display:
+    target: medicationCodeableConcept.coding[0].display
