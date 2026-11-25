@@ -1,6 +1,53 @@
 # SDK Guides (Go, Python, TypeScript)
 
-## Go SDK (`sdk/go`)
+## Go SDK (root package — one-shot functions)
+
+Import `github.com/kenya-fhir/kenya-fhir`. All validation is local; no network
+call and no server are needed.
+
+```go
+package main
+
+import (
+    "fmt"
+    kenyafhir "github.com/kenya-fhir/kenya-fhir"
+)
+
+func main() {
+    mapping := []byte(`
+name: patient_mapping
+guide: core
+resource: Patient
+profile: kenya-core-patient
+id_field: patient_id
+fields:
+  patient_id:
+    target: id
+  full_name:
+    targets:
+      - target: name[0].text
+      - target: name[0].family
+        transform: split_name_family
+`)
+    res, err := kenyafhir.Transform(mapping, map[string]any{
+        "patient_id": "P10023",
+        "full_name":  "Jane Wanjiku",
+    }, kenyafhir.WithStrictValidation(false))
+    if err != nil {
+        panic(err)
+    }
+    fmt.Println(string(res.JSON))
+}
+```
+
+Other one-shot helpers: `TransformJSON`, `TransformFile`, `FromFHIR`,
+`Validate`, `ValidateJSON`, `ComposeBundle`, `ParseMapping`, `LoadMappingsDir`
+and `ToOperationOutcome`. Options: `WithGuide`, `WithVersion`,
+`WithStrictValidation` and `WithPackageCache`. Parsed mappings and adapters are
+cached (bounded and concurrency-safe) so repeated calls do not reparse the
+mapping or recompile a guide. `BundleItem.Mapping` also accepts inline YAML/JSON.
+
+## Go SDK (`sdk/go`, stateful adapter)
 
 Import `github.com/kenya-fhir/kenya-fhir/sdk/go`:
 

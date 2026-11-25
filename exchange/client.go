@@ -169,7 +169,10 @@ func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]a
 		return nil, err
 	}
 
-	idemKey := newIdempotencyKey()
+	idemKey, err := newIdempotencyKey()
+	if err != nil {
+		return nil, err
+	}
 	endpoint := strings.TrimRight(c.cfg.BaseURL, "/") + path
 	rt, _ := payload["resourceType"].(string)
 
@@ -181,6 +184,8 @@ func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]a
 retryLoop:
 	for attempt := 0; attempt <= c.cfg.MaxRetries; attempt++ {
 		attempts = attempt + 1
+		// Never carry a previous attempt's response into the audit record.
+		respStatus, respBody = 0, nil
 		if err := c.waitRateLimit(ctx); err != nil {
 			lastErr = err
 			break
@@ -339,8 +344,12 @@ func isRetryableStatus(code int) bool {
 		code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
 }
 
-func newIdempotencyKey() string {
+// newIdempotencyKey never returns an all-zero fallback: a weak key could
+// collapse two distinct submissions into one at the HIE.
+func newIdempotencyKey() (string, error) {
 	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generating idempotency key: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
 }

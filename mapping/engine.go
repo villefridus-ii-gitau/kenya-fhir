@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kenya-fhir/kenya-fhir/internal/limits"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 	"github.com/kenya-fhir/kenya-fhir/terminology"
 )
@@ -757,18 +758,27 @@ func cloneSpec(s *MappingSpec) *MappingSpec {
 	return &c
 }
 
-func cloneValue(v any) any {
+// cloneValue returns an independent copy of a decoded JSON value. Deeply
+// nested input is cut off at limits.MaxJSONDepth so a hostile mapping cannot
+// exhaust the stack; such values are kept as-is (mappings are parsed from
+// trusted configuration, not from FHIR request payloads).
+func cloneValue(v any) any { return cloneValueDepth(v, 0) }
+
+func cloneValueDepth(v any, depth int) any {
+	if depth > limits.MaxJSONDepth {
+		return v
+	}
 	switch x := v.(type) {
 	case map[string]any:
 		m := make(map[string]any, len(x))
 		for k, value := range x {
-			m[k] = cloneValue(value)
+			m[k] = cloneValueDepth(value, depth+1)
 		}
 		return m
 	case []any:
 		a := make([]any, len(x))
 		for i, value := range x {
-			a[i] = cloneValue(value)
+			a[i] = cloneValueDepth(value, depth+1)
 		}
 		return a
 	case []string:
@@ -776,7 +786,7 @@ func cloneValue(v any) any {
 	case []map[string]any:
 		a := make([]map[string]any, len(x))
 		for i, m := range x {
-			a[i] = cloneValue(m).(map[string]any)
+			a[i] = cloneValueDepth(m, depth+1).(map[string]any)
 		}
 		return a
 	default:

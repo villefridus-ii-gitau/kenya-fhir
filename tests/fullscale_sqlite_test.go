@@ -263,8 +263,9 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 		t.Fatalf("expected 9 columns on patients, got %+v", tableNames["patients"].Columns)
 	}
 
-	// Stream all 100 patients in order using a single database cursor
-	ch, errs := conn.StreamRecords(ctx, "patients", sources.QueryOptions{Limit: 15, OrderBy: "patient_id"})
+	// Stream all 100 patients in order using a single database cursor.
+	// No Limit: QueryOptions.Limit is now honoured by the cursor path as well.
+	ch, errs := conn.StreamRecords(ctx, "patients", sources.QueryOptions{OrderBy: "patient_id"})
 	seenPatients := make(map[string]bool)
 	for row := range ch {
 		seenPatients[fmt.Sprint(row["patient_id"])] = true

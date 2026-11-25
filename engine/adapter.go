@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kenya-fhir/kenya-fhir/exchange"
+	"github.com/kenya-fhir/kenya-fhir/internal/limits"
 	"github.com/kenya-fhir/kenya-fhir/mapping"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 	"github.com/kenya-fhir/kenya-fhir/sources"
@@ -53,8 +54,11 @@ type BundleOptions struct {
 }
 
 // BundleItem defines a source record or pre-built FHIR resource to include in a Bundle.
+// Supply either Resource, MappingName (a previously registered mapping), or
+// Mapping (an inline YAML/JSON mapping) together with Record.
 type BundleItem struct {
 	MappingName string
+	Mapping     []byte // Inline YAML/JSON mapping; avoids registering it on the adapter.
 	Record      map[string]any
 	Resource    map[string]any
 	Method      string // POST or PUT for transaction/batch
@@ -148,6 +152,11 @@ func (a *FHIRAdapter) ToFHIRContext(ctx context.Context, mappingName string, rec
 	if !ok {
 		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
 	}
+	return a.transformSpec(ctx, spec, record)
+}
+
+// transformSpec transforms a parsed mapping without mutating adapter state.
+func (a *FHIRAdapter) transformSpec(ctx context.Context, spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
 	res, err := a.mapper.Transform(spec, record)
 	if err != nil {
 		return nil, err
@@ -165,6 +174,36 @@ func (a *FHIRAdapter) ToFHIRContext(ctx context.Context, mappingName string, rec
 		JSON:       jsonBytes,
 		Validation: valRes,
 	}, nil
+}
+
+// TransformSpec applies an already-parsed mapping with validation. The spec is
+// read-only, so it can be shared across goroutines and reused across calls.
+func (a *FHIRAdapter) TransformSpec(spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
+	return a.TransformSpecContext(context.Background(), spec, record)
+}
+
+// TransformSpecContext is TransformSpec with caller cancellation.
+func (a *FHIRAdapter) TransformSpecContext(ctx context.Context, spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("mapping spec is nil")
+	}
+	return a.transformSpec(ctx, spec, record)
+}
+
+// TransformInline transforms a record with an inline YAML/JSON mapping without
+// registering that mapping on the adapter. It avoids a spec clone on every call
+// and is safe for concurrent use.
+func (a *FHIRAdapter) TransformInline(raw []byte, record map[string]any) (*TransformResult, error) {
+	return a.TransformInlineContext(context.Background(), raw, record)
+}
+
+// TransformInlineContext is TransformInline with caller cancellation.
+func (a *FHIRAdapter) TransformInlineContext(ctx context.Context, raw []byte, record map[string]any) (*TransformResult, error) {
+	spec, err := mapping.ParseMapping(raw)
+	if err != nil {
+		return nil, err
+	}
+	return a.transformSpec(ctx, spec, record)
 }
 
 func (a *FHIRAdapter) validateMapping(ctx context.Context, spec *mapping.MappingSpec, resource map[string]any) validation.ValidationResult {
@@ -199,25 +238,77 @@ func (a *FHIRAdapter) FromFHIR(mappingName string, fhirInput any) (map[string]an
 
 // FromFHIRContext validates before reverse mapping when strict is requested by either the caller or the adapter.
 func (a *FHIRAdapter) FromFHIRContext(ctx context.Context, mappingName string, fhirInput any, strict bool) (map[string]any, error) {
-	var resMap map[string]any
-	switch v := fhirInput.(type) {
-	case map[string]any:
-		resMap = v
-	case []byte:
-		if err := json.Unmarshal(v, &resMap); err != nil {
-			return nil, fmt.Errorf("parsing FHIR JSON: %w", err)
-		}
-	case string:
-		if err := json.Unmarshal([]byte(v), &resMap); err != nil {
-			return nil, fmt.Errorf("parsing FHIR JSON: %w", err)
-		}
-	default:
-		return nil, fmt.Errorf("unsupported FHIR input type %T", fhirInput)
+	resMap, err := decodeFHIRInput(fhirInput)
+	if err != nil {
+		return nil, err
 	}
 	spec, ok := a.mapper.GetSpec(mappingName)
 	if !ok {
 		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
 	}
+	return a.reverseSpec(ctx, spec, resMap, strict)
+}
+
+// FromFHIRSpec reverse-maps a FHIR resource with an already-parsed mapping.
+func (a *FHIRAdapter) FromFHIRSpec(spec *mapping.MappingSpec, resource any) (map[string]any, error) {
+	return a.FromFHIRSpecContext(context.Background(), spec, resource, false)
+}
+
+// FromFHIRSpecContext is FromFHIRSpec with caller cancellation and a strict
+// validation override.
+func (a *FHIRAdapter) FromFHIRSpecContext(ctx context.Context, spec *mapping.MappingSpec, resource any, strict bool) (map[string]any, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("mapping spec is nil")
+	}
+	resMap, err := decodeFHIRInput(resource)
+	if err != nil {
+		return nil, err
+	}
+	return a.reverseSpec(ctx, spec, resMap, strict)
+}
+
+// FromFHIRInline reverse-maps a FHIR resource with an inline YAML/JSON mapping
+// without registering the mapping on the adapter.
+func (a *FHIRAdapter) FromFHIRInline(raw []byte, resource any) (map[string]any, error) {
+	return a.FromFHIRInlineContext(context.Background(), raw, resource, false)
+}
+
+// FromFHIRInlineContext is FromFHIRInline with caller cancellation and an
+// explicit strict-validation override.
+func (a *FHIRAdapter) FromFHIRInlineContext(ctx context.Context, raw []byte, resource any, strict bool) (map[string]any, error) {
+	resMap, err := decodeFHIRInput(resource)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := mapping.ParseMapping(raw)
+	if err != nil {
+		return nil, err
+	}
+	return a.reverseSpec(ctx, spec, resMap, strict)
+}
+
+func decodeFHIRInput(fhirInput any) (map[string]any, error) {
+	switch v := fhirInput.(type) {
+	case map[string]any:
+		return v, nil
+	case []byte:
+		var out map[string]any
+		if err := json.Unmarshal(v, &out); err != nil {
+			return nil, fmt.Errorf("parsing FHIR JSON: %w", err)
+		}
+		return out, nil
+	case string:
+		var out map[string]any
+		if err := json.Unmarshal([]byte(v), &out); err != nil {
+			return nil, fmt.Errorf("parsing FHIR JSON: %w", err)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("unsupported FHIR input type %T", fhirInput)
+	}
+}
+
+func (a *FHIRAdapter) reverseSpec(ctx context.Context, spec *mapping.MappingSpec, resMap map[string]any, strict bool) (map[string]any, error) {
 	if strict || a.cfg.StrictValidation {
 		result := a.validateMapping(ctx, spec, resMap)
 		if !result.Valid {
@@ -270,6 +361,16 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 					return nil, validation.ValidationResult{}, err
 				}
 			}
+		} else if len(item.Mapping) > 0 {
+			spec, err := mapping.ParseMapping(item.Mapping)
+			if err != nil {
+				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d mapping: %w", idx, err)
+			}
+			tr, err := a.transformSpec(ctx, spec, item.Record)
+			if err != nil {
+				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d: %w", idx, err)
+			}
+			res = tr.Resource
 		} else if item.MappingName != "" {
 			tr, err := a.ToFHIRContext(ctx, item.MappingName, item.Record)
 			if err != nil {
@@ -281,9 +382,11 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 		}
 		rt, _ := res["resourceType"].(string)
 		id, _ := res["id"].(string)
-		fullURL := "urn:uuid:" + uuid.NewString()
+		var fullURL string
 		if !opts.UseUUIDs && opts.FullURLBase != "" && rt != "" && id != "" {
 			fullURL = strings.TrimRight(opts.FullURLBase, "/") + "/" + rt + "/" + id
+		} else {
+			fullURL = "urn:uuid:" + uuid.NewString()
 		}
 		fullURLs[idx] = fullURL
 		if rt != "" && id != "" {
@@ -430,6 +533,13 @@ func (a *FHIRAdapter) ExchangeBundle(ctx context.Context, bundle map[string]any)
 }
 
 func rewriteReferences(node any, mappingTable map[string]string) {
+	rewriteReferencesDepth(node, mappingTable, 0)
+}
+
+func rewriteReferencesDepth(node any, mappingTable map[string]string, depth int) {
+	if depth > limits.MaxJSONDepth {
+		return
+	}
 	switch v := node.(type) {
 	case map[string]any:
 		if ref, ok := v["reference"].(string); ok {
@@ -438,11 +548,11 @@ func rewriteReferences(node any, mappingTable map[string]string) {
 			}
 		}
 		for _, child := range v {
-			rewriteReferences(child, mappingTable)
+			rewriteReferencesDepth(child, mappingTable, depth+1)
 		}
 	case []any:
 		for _, item := range v {
-			rewriteReferences(item, mappingTable)
+			rewriteReferencesDepth(item, mappingTable, depth+1)
 		}
 	}
 }

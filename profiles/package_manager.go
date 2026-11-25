@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +57,23 @@ func NewPackageManager(reg *Registry, cacheDir string) *PackageManager {
 			Timeout: 30 * time.Second,
 		},
 	}
+}
+
+// requireSecureDownloadURL prevents fetching guide archives over plaintext
+// HTTP. Operator-supplied localhost test endpoints remain possible.
+func requireSecureDownloadURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid package download URL")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	ip, _ := netip.ParseAddr(u.Hostname())
+	if u.Scheme == "http" && (ip.IsLoopback() || u.Hostname() == "localhost") {
+		return nil
+	}
+	return fmt.Errorf("package download requires HTTPS: %q", raw)
 }
 
 type rawPackageManifest struct {
@@ -125,6 +144,9 @@ type rawIG struct {
 func (pm *PackageManager) FetchOfficialPackage(ctx context.Context, guide GuideID) (*PackageLoadResult, error) {
 	desc, err := pm.Registry.ResolveGuide(string(guide))
 	if err != nil {
+		return nil, err
+	}
+	if err := requireSecureDownloadURL(desc.DownloadURL); err != nil {
 		return nil, err
 	}
 

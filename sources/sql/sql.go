@@ -6,6 +6,7 @@ package sql
 import (
 	"context"
 	stdsql "database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -154,6 +155,10 @@ func (c *Connector) Connect(ctx context.Context) error {
 }
 
 var safeIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// errStreamLimitReached is an internal signal to stop a streaming cursor once
+// the caller's LIMIT has been satisfied.
+var errStreamLimitReached = errors.New("stream limit reached")
 
 func validateIdent(id string) error {
 	if !safeIdent.MatchString(id) {
@@ -381,17 +386,28 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 		}
 		if db, ok := c.exec.(*DBExecutor); ok {
 			// A single cursor keeps one snapshot and avoids rescanning earlier pages.
+			// The requested limit is enforced here rather than in SQL so the
+			// cursor stops as soon as enough rows have been emitted.
+			limit := opts.Limit
 			opts.Limit = 0
+			emitted := 0
 			query, args, err := c.recordsQuery(table, opts)
 			if err == nil {
 				err = db.readRows(ctx, query, args, func(row map[string]any) error {
+					if limit > 0 && emitted >= limit {
+						return errStreamLimitReached
+					}
 					select {
 					case <-ctx.Done():
 						return ctx.Err()
 					case out <- row:
+						emitted++
 						return nil
 					}
 				})
+			}
+			if err == errStreamLimitReached {
+				err = nil
 			}
 			if err != nil {
 				errs <- err

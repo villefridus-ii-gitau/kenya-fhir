@@ -15,6 +15,7 @@ import (
 
 	fhir "github.com/gofhir/validator/v2/pkg/validator"
 
+	"github.com/kenya-fhir/kenya-fhir/internal/limits"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 	"github.com/kenya-fhir/kenya-fhir/terminology"
 )
@@ -330,12 +331,16 @@ func (v *Validator) ValidateContext(ctx context.Context, guide profiles.GuideID,
 			res.fail("INVALID_JSON", "", err.Error())
 			return res
 		}
-		v.checkEntries(ctx, &res, bundle, "Bundle", !explicitBase)
+		v.checkEntries(ctx, &res, bundle, "Bundle", !explicitBase, 0)
 	}
 	return res
 }
 
-func (v *Validator) checkEntries(ctx context.Context, res *ValidationResult, bundle map[string]any, prefix string, applyImplicit bool) {
+func (v *Validator) checkEntries(ctx context.Context, res *ValidationResult, bundle map[string]any, prefix string, applyImplicit bool, depth int) {
+	if depth > limits.MaxJSONDepth {
+		res.fail("NESTING_TOO_DEEP", prefix, "Bundle nesting exceeds the supported depth")
+		return
+	}
 	entries, _ := bundle["entry"].([]any)
 	targets := make(map[string]bool, len(entries))
 	for _, raw := range entries {
@@ -360,7 +365,7 @@ func (v *Validator) checkEntries(ctx context.Context, res *ValidationResult, bun
 		meta, _ := resource["meta"].(map[string]any)
 		rt, _ := resource["resourceType"].(string)
 		if rt == "Bundle" {
-			v.checkEntries(ctx, res, resource, path, applyImplicit)
+			v.checkEntries(ctx, res, resource, path, applyImplicit, depth+1)
 			continue
 		}
 		if applyImplicit && meta["profile"] == nil && rt != "" {
@@ -450,18 +455,23 @@ func isValidFHIRDate(s string) bool {
 	}
 }
 
-func visitReferences(node any, visit func(string)) {
+func visitReferences(node any, visit func(string)) { visitReferencesDepth(node, visit, 0) }
+
+func visitReferencesDepth(node any, visit func(string), depth int) {
+	if depth > limits.MaxJSONDepth {
+		return
+	}
 	switch v := node.(type) {
 	case map[string]any:
 		if ref, ok := v["reference"].(string); ok {
 			visit(ref)
 		}
 		for _, child := range v {
-			visitReferences(child, visit)
+			visitReferencesDepth(child, visit, depth+1)
 		}
 	case []any:
 		for _, child := range v {
-			visitReferences(child, visit)
+			visitReferencesDepth(child, visit, depth+1)
 		}
 	}
 }

@@ -169,19 +169,25 @@ func TestCLISubcommands(t *testing.T) {
 func TestServeAuthenticationAndLoopbackHosts(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	for _, tc := range []struct {
-		host, token, auth string
-		status            int
+		host, remote, token, auth string
+		status                    int
 	}{
-		{"localhost", "", "", 204}, {"[::1]:8080", "", "", 204}, {"example.invalid", "", "", 403},
-		{"localhost", "test-token", "", 401}, {"localhost", "test-token", "Bearer test-token", 204},
+		{"localhost", "127.0.0.1:1234", "", "", 204},
+		{"[::1]:8080", "[::1]:1234", "", "", 204},
+		{"example.invalid", "192.0.2.10:1234", "", "", 403},
+		// A hostile proxy or client must not bypass the loopback guard with Host.
+		{"localhost", "192.0.2.10:1234", "", "", 403},
+		{"localhost", "127.0.0.1:1234", "test-token", "", 401},
+		{"localhost", "127.0.0.1:1234", "test-token", "Bearer test-token", 204},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/health", nil)
 		r.Host = tc.host
+		r.RemoteAddr = tc.remote
 		r.Header.Set("Authorization", tc.auth)
 		w := httptest.NewRecorder()
 		serveHandler(next, tc.token, true).ServeHTTP(w, r)
 		if w.Code != tc.status {
-			t.Errorf("host %q, want status %d, got %d", tc.host, tc.status, w.Code)
+			t.Errorf("host %q remote %q, want status %d, got %d", tc.host, tc.remote, tc.status, w.Code)
 		}
 	}
 }

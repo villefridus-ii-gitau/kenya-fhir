@@ -84,6 +84,18 @@ go build -o bin/kenya-fhir ./cli
 
 ### 3. Go SDK
 
+Import the root package to call functions directly — no adapter, CLI or mapping file is required for a one-off transformation:
+
+```go
+import kenyafhir "github.com/kenya-fhir/kenya-fhir"
+
+res, err := kenyafhir.Transform(mappingYAML, record, kenyafhir.WithGuide(kenyafhir.GuideCore))
+appData, err := kenyafhir.FromFHIR(mappingYAML, res.Resource)
+report, err := kenyafhir.ValidateJSON(fhirJSON)
+```
+
+`TransformJSON`, `TransformFile`, `Validate`, `ComposeBundle`, `ParseMapping` and `ToOperationOutcome` are available from the same import. Long-running services should create one adapter and reuse it:
+
 ```go
 adapter, err := kenyafhir.NewAdapter(kenyafhir.Config{
     Guide:            kenyafhir.GuideCore,
@@ -95,7 +107,7 @@ res, err := adapter.ToFHIR("patient_mapping", record)
 appData, err := adapter.FromFHIR("patient_mapping", res.Resource)
 ```
 
-Runnable Go examples:
+The `sdk/go` facade remains available for existing integrations. Runnable Go examples:
 - `go run ./examples/go/mode_a_transform`
 - `go run ./examples/go/schema_validation`
 - `go run ./examples/go/mode_b_managed`

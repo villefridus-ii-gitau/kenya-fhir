@@ -15,10 +15,10 @@ import (
 
 // DatabaseConfig configures a Mode B database or file source for a VerifySuite.
 type DatabaseConfig struct {
-	Dialect    string `yaml:"dialect,omitempty" json:"dialect,omitempty"`       // sqlite, postgres, mysql, sqlserver, oracle
-	DSN        string `yaml:"dsn,omitempty" json:"dsn,omitempty"`               // database connection string
+	Dialect    string `yaml:"dialect,omitempty" json:"dialect,omitempty"` // sqlite, postgres, mysql, sqlserver, oracle
+	DSN        string `yaml:"dsn,omitempty" json:"dsn,omitempty"`         // database connection string
 	SchemaName string `yaml:"schema_name,omitempty" json:"schema_name,omitempty"`
-	DataFile   string `yaml:"data_file,omitempty" json:"data_file,omitempty"`   // optional CSV or JSON file path
+	DataFile   string `yaml:"data_file,omitempty" json:"data_file,omitempty"` // optional CSV or JSON file path
 }
 
 // Expectation defines assertions evaluated against each HTTP API response.

@@ -280,8 +280,8 @@ func TestRealSQLiteEndToEnd(t *testing.T) {
 	for range ch {
 		streamed++
 	}
-	if err := <-errs; err != nil || streamed != 2 {
-		t.Fatalf("expected 2 streamed SQLite rows, got %d err=%v", streamed, err)
+	if err := <-errs; err != nil || streamed != 1 {
+		t.Fatalf("expected 1 streamed SQLite row (Limit: 1), got %d err=%v", streamed, err)
 	}
 	events, err := conn.TrackChanges(ctx, "patients", "2026-11-23T08:30:00Z")
 	if err != nil || len(events) != 1 || events[0].RecordID != "2" {

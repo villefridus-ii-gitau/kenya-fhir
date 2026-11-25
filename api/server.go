@@ -89,6 +89,9 @@ func Mount(mux *http.ServeMux, adapter *engine.FHIRAdapter, opts MountOptions) (
 	if mux == nil {
 		return nil, fmt.Errorf("mux is required")
 	}
+	if adapter == nil {
+		return nil, fmt.Errorf("adapter is required")
+	}
 	srv := NewServer(adapter)
 	srv.options = opts
 	if opts.MaxConcurrentRequests < 0 {
@@ -135,6 +138,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
+	if s.Adapter == nil && r.URL.Path != routes.PathHealth && r.URL.Path != routes.PathUI {
+		writeError(w, http.StatusServiceUnavailable, "adapter is not configured")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")

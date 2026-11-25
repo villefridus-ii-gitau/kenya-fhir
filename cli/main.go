@@ -393,18 +393,23 @@ func loopbackHost(host string) bool {
 	return ip.IsLoopback() || strings.EqualFold(host, "localhost")
 }
 
+// requestIsLocal checks the actual TCP peer, never the caller-controlled Host
+// header, so a proxied or spoofed "Host: localhost" cannot bypass the guard.
+func requestIsLocal(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil && ip.IsLoopback()
+}
+
 func serveHandler(next http.Handler, token string, local bool) http.Handler {
 	expected := sha256.Sum256([]byte(token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if local && token == "" {
-			host := r.Host
-			if h, _, err := net.SplitHostPort(host); err == nil {
-				host = h
-			}
-			if !loopbackHost(strings.Trim(host, "[]")) {
-				http.Error(w, "invalid Host", http.StatusForbidden)
-				return
-			}
+		if local && token == "" && !requestIsLocal(r) {
+			http.Error(w, "loopback listener requires a local peer", http.StatusForbidden)
+			return
 		}
 		if token != "" {
 			value, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
