@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
- "net/url"
- "path"
+	"net/url"
 	"os"
+	"path"
 	"strings"
 
-	"github.com/kenya-fhir/kenya-fhir/profiles"
 	"gopkg.in/yaml.v3"
+
+	"github.com/kenya-fhir/kenya-fhir/profiles"
 )
 
 // Built-in HTTP route path constants exposed by the Kenya FHIR API server.
@@ -149,9 +150,13 @@ func ValidatePack(pack *RoutePack, reg *profiles.Registry) error {
 		if len(fullPath) > 256 || strings.ContainsAny(fullPath, "%?#\\\\") || path.Clean(fullPath) != fullPath {
 			return fmt.Errorf("route %q requires a clean local path of at most 256 bytes", r.ID)
 		}
-		if _,err := url.ParseRequestURI(fullPath); err != nil { return fmt.Errorf("invalid route path") }
+		if _, err := url.ParseRequestURI(fullPath); err != nil {
+			return fmt.Errorf("invalid route path")
+		}
 		for _, builtin := range BuiltinAdapterRoutes() {
-			if fullPath == builtin.Path || fullPath == "/" || strings.HasPrefix(fullPath,PathUI) { return fmt.Errorf("route path %q is reserved",fullPath) }
+			if fullPath == builtin.Path || fullPath == "/" || strings.HasPrefix(fullPath, PathUI) {
+				return fmt.Errorf("route path %q is reserved", fullPath)
+			}
 		}
 		key := method + " " + fullPath
 		if seenPaths[key] {
@@ -200,12 +205,16 @@ func JoinPath(prefix, path string) string {
 // SuggestClosestPath returns the closest candidate path to target using edit distance
 // so 404 responses can guide callers who mistyped a predefined route.
 func SuggestClosestPath(target string, candidates []string) string {
-	if len(target)>256 { return "" }
+	if len(target) > 256 {
+		return ""
+	}
 	best := ""
 	bestDist := 1 << 30
 	cleanTarget := strings.ToLower(strings.TrimSpace(target))
 	for _, c := range candidates {
-		if len(c)>256 { continue }
+		if len(c) > 256 {
+			continue
+		}
 		d := levenshtein(cleanTarget, strings.ToLower(c))
 		if d < bestDist {
 			bestDist = d

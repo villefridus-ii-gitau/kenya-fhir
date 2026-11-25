@@ -38,6 +38,7 @@
       <label style="display:block;margin-top:10px;">Source Application JSON</label>
       <textarea id="sourceJson" rows="7">{
   "patient_id": "P10023",
+  "sha_number": "SHA-900123",
   "full_name": "Jane Wanjiku",
   "birth_date": "1995-06-10",
   "gender": "female"
@@ -63,7 +64,7 @@
       <select id="routeSelect"></select>
       <label style="display:block;margin-top:10px;">Sample Records (JSON Array)</label>
       <textarea id="verifyRecordsJson" rows="6">[
-  {"patient_id": "P10023", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"},
+  {"patient_id": "P10023", "sha_number": "SHA-900123", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"},
   {"patient_id": "P10099", "full_name": "BadRow", "birth_date": "2026-02-30", "gender": "F"}
 ]</textarea>
       <button onclick="runVerify()">Run Route Verification</button>

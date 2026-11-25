@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kenya-fhir/kenya-fhir/sources"
+	"github.com/kenya-fhir/kenya-fhir/sources/internal/records"
 )
 
 // DocumentStore abstracts NoSQL backends (MongoDB, Redis JSON/Hash, CouchDB, etc.).
@@ -35,7 +36,9 @@ func NewMemoryDocumentStore() *MemoryDocumentStore {
 func (m *MemoryDocumentStore) Insert(collection string, docs ...map[string]any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.data[collection] = append(m.data[collection], docs...)
+	for _, doc := range docs {
+		m.data[collection] = append(m.data[collection], records.Clone(doc))
+	}
 }
 
 // ListCollections returns sorted collection names currently stored in memory.
@@ -50,34 +53,14 @@ func (m *MemoryDocumentStore) ListCollections(context.Context) ([]string, error)
 	return cols, nil
 }
 
-func (m *MemoryDocumentStore) Find(_ context.Context, collection string, filter map[string]any, limit, offset int) ([]map[string]any, error) {
+func (m *MemoryDocumentStore) Find(ctx context.Context, collection string, filter map[string]any, limit, offset int) ([]map[string]any, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	docs, ok := m.data[collection]
 	if !ok {
 		return nil, fmt.Errorf("collection %q not found", collection)
 	}
-	var out []map[string]any
-	for _, doc := range docs {
-		match := true
-		for k, v := range filter {
-			if fmt.Sprint(doc[k]) != fmt.Sprint(v) {
-				match = false
-				break
-			}
-		}
-		if match {
-			out = append(out, doc)
-		}
-	}
-	if offset > len(out) {
-		return []map[string]any{}, nil
-	}
-	end := len(out)
-	if limit > 0 && offset+limit < end {
-		end = offset + limit
-	}
-	return out[offset:end], nil
+	return records.Page(ctx, docs, filter, limit, offset)
 }
 
 func (m *MemoryDocumentStore) Changes(_ context.Context, collection, since string) ([]sources.ChangeEvent, error) {
@@ -99,7 +82,7 @@ func (m *MemoryDocumentStore) Changes(_ context.Context, collection, since strin
 			Operation:  "upsert",
 			RecordID:   id,
 			Timestamp:  time.Now().UTC(),
-			Record:     d,
+			Record:     records.Clone(d),
 		})
 	}
 	return events, nil

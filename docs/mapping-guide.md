@@ -12,12 +12,14 @@ resource: Patient           # FHIR R4 resourceType
 profile: kenya-core-patient # profile ID, canonical URL, or resourceType
 id_field: patient_id        # optional source field used to derive resource.id
 preserve_unmapped: true     # when true, FromFHIR preserves unmapped FHIR keys in _unmapped_fhir
-defaults:
-  status: active
 fields:
   patient_id:
+    target: id
+  sha_number:
     target: identifier[shaNumber].value
 ```
+
+The example reads the resource ID from the hospital’s `patient_id` and the SHA identifier from a separate `sha_number` supplied by the source. Strict validation rejects a Patient missing the required identifier. Profile validation cannot establish whether a number was issued by SHA.
 
 ## Path & Slice Syntax
 
@@ -68,8 +70,9 @@ When all rules use `split_name_given` / `split_name_family`, `FromFHIR` automati
 
 When a field specifies `concept_map: <name>`, the engine translates local application codes using `terminology.Registry.Translate`. If a local code is absent from the approved `ConceptMap`, `ToFHIR` fails explicitly with `terminology.ErrUnmappedClinicalCode` rather than guessing clinical meaning.
 
-Pre-registered ConceptMaps:
+The bundled ConceptMaps include
 - `kenya-gender` (`M`/`F`/`MALE`/`FEMALE`/`male`/`female`/`other`/`unknown`)
+- `eclaims-claim-type` for the eClaims guide’s claim-type CodeSystem
 - `sha-claim-type` (`inpatient`/`outpatient`/`institutional`/`professional`/`pharmacy`/`vision`/`oral`)
 
 ## HL7 FHIR R4 `StructureMap` Interoperability

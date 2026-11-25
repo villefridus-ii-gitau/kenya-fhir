@@ -11,15 +11,57 @@
 
 ## 1. FHIR R4 Resource & Bundle Validation
 
-`validation.Validator` checks resources against the resolved Kenya DHA `ProfileDefinition`:
+The native validator loads the published FHIR R4 4.0.1 StructureDefinitions, extensions and terminology from the selected guide’s archive. It checks base resource structure, profile cardinality, slicing, fixed and pattern values, FHIRPath invariants and terminology bindings. Each guide has its own validation context because the publishers reuse some terminology URLs with different contents. A local application ConceptMap translates source codes during mapping. Published ValueSets determine whether the resulting coding meets a profile binding. [DHA Core Patient](https://fhir.dha.go.ke/ig/core/StructureDefinition-kenya-core-patient.html)
 
-- **Profile & ResourceType checks**: Ensures `resourceType` matches the target profile and checks `meta.profile` presence (`META_PROFILE_MISSING` is an error when `meta.profile` has `min >= 1`, e.g. `kenya-core-patient`).
-- **Parent-scoped cardinality**: Evaluates `min` and `max` per parent element instance (for example, each `Patient.name[]` item must have a non-empty `family` and `given`, without false errors when a patient has two names).
-- **FHIR R4 primitive & complex types**: Validates real calendar `date` values (rejecting e.g. `2026-02-30`), `dateTime`, and `Reference` structure (`<Resource>/<id>`, `urn:uuid:...`, or URL).
-- **Terminology ValueSet bindings**: Checks `required` bindings (error on invalid code) and `extensible` bindings (warning on invalid code) against `terminology.Registry`.
-- **Patient identifier & FHIRPath checks**: Enforces non-empty `Patient.identifier[].value`, warns on missing `system`, and evaluates `pat-1` on `Patient.contact[]`.
-- **Bundle rules**: Validates `Bundle.type` (`document`, `message`, `transaction`, `batch`, etc.), requires `Composition` first in `document` Bundles, `MessageHeader` first in `message` Bundles, `request.method`/`request.url` in `transaction`/`batch` entries, and checks intra-bundle `urn:uuid:` reference resolution.
-- **Draft & CI Build notices**: Emits `DRAFT_IG_VERSION` (warning) for `0.1.0` draft guides (`eclaims`, `kps`, `erx`) and `CI_BUILD_NOTICE` (information) when `notForPublication=true`.
+Select a profile by ID or canonical URL, including a version suffix when required. The validator also reads `meta.profile`. To check a supporting resource that makes no national conformance claim, pass its base canonical explicitly, for example `http://hl7.org/fhir/StructureDefinition/Patient`. The result identifies that base profile. When multiple profiles apply to a resource type such as an EMS Observation, supply the intended profile explicitly. Bundles are checked for entry structure, declared entry profiles and internal UUID references. A validation error makes `valid` false. Warnings and information include draft guide status and the publisher’s `notForPublication` flag.
+
+### Installing the pinned dependencies
+
+```bash
+python3 scripts/prepare_fhir_packages.py .dha-cache/hl7
+export KENYA_FHIR_PACKAGE_CACHE="$PWD/.dha-cache/hl7"
+```
+
+For an offline installation, supply `--archives DIR` with the locked `name#version.tgz` files. Use a cache prepared by a trusted build and mount it read-only in the application. In Go, `engine.Config.PackageCache` overrides the environment setting. Dependencies are loaded on first use of a guide.
+
+| Reported dependency mode | Definitions used |
+|---|---|
+| `pinned-cache` | The selected DHA package and its locked HL7 and DICOM dependencies. A missing or incomplete package returns `PACKAGE_UNAVAILABLE`. |
+| `embedded-r4` | The selected DHA package and the R4 definitions embedded in the native engine. This supports local development without the external package cache. |
+
+A required binding that the terminology engine reports as unresolved produces an error. A Go application with an authorized external ValueSet expansion can register its exact canonical and system/code pairs through `adapter.Terminology().RegisterValueSet` before serving requests. Each adapter keeps those additions private. Checking terminology licensing and verifying identifiers against live national registries are deployment concerns. A successful result describes the supplied resource and the installed artifacts. [Dependency lock](../profiles/dependency-lock.json)
+
+Reuse a long-lived adapter. To move guide loading out of the first request, call `adapter.Validator().PrepareGuide(ctx, guide, version)` at startup or run `serve --warm-guides core,eclaims` with the guides your service uses. The Go, Python and HTTP interfaces use the same local conformance engine. Use `ValidateContext` to propagate Go request cancellation. The benchmarks measure repeated Kenya Core Patient validation and strict eClaims transformation after each guide has loaded.
+
+```bash
+go test -p 1 -run '^$' -bench '^(BenchmarkKenyaCorePatient|BenchmarkKenyaEClaimsTransform)$' -benchmem -benchtime=2s -count=3 ./validation ./engine
+```
+
+With the pinned cache, Go 1.27.4 and an Intel Core i5-8500 on Linux/amd64, the median of three runs was 0.250 ms for a Kenya Core Patient validation and 1.321 ms for a strict eClaims transformation. They allocated approximately 74 KiB and 451 KiB per operation, respectively. These single-process benchmarks exclude guide startup, database access and network latency.
+
+On the same host the standalone server started with `--strict --warm-guides core` and served authenticated HTTPS on loopback. Four persistent connections submitted the supplied `valid_patient_fhir.json` to `/v1/validate`. All 6,000 timed requests validated. Across three runs of 2,000 requests, median throughput was 2,907 requests per second and the median of the three 95th-percentile latencies was 2.24 ms. A fresh process reached authenticated readiness in 2.06 seconds with the dependency files already in the OS cache. Peak server resident memory was 351 MiB with Core loaded. Additional guides and larger Bundles have different memory and latency costs.
+
+### Checks against the publisher examples
+
+The package inventory test resolves every resource profile and extension by canonical and version and verifies its snapshot. The example sweep uses the profile specified in the official guide or the example’s `meta.profile`. Supporting examples that declare neither use their base FHIR R4 profile.
+
+```bash
+python3 scripts/check_fhir_examples.py --cli ./bin/kenya-fhir --details
+```
+
+The following results use the pinned packages with no additional local terminology expansions. The script exits with an error if an example’s expected outcome changes, a documented terminology issue changes, or the validator loads a different dependency mode.
+
+| Guide | Accepted | Labeled invalid and rejected | Other examples rejected |
+|---|---:|---:|---:|
+| Core | 33 | 0 | 2 |
+| eClaims | 31 | 0 | 8 |
+| EMS | 19 | 6 | 0 |
+| eRx | 19 | 8 | 2 |
+| KPS | 31 | 0 | 0 |
+| NCCP | 55 | 0 | 0 |
+| **Total** | **188** | **14** | **12** |
+
+All 14 examples labeled invalid produced conformance errors. Two Core examples require external terminology for a Condition or DocumentReference. Eight eClaims examples contain item codings that fail their required ValueSet binding. Two eRx examples give a display for a substitution code that differs from the published CodeSystem. The sweep reports the affected example names and issue codes. [DHA guides and published packages](https://fhir.dha.go.ke/ig/core/)
 
 Convert any `ValidationResult` into a standard FHIR R4 `OperationOutcome`:
 
@@ -60,7 +102,7 @@ for _, tbl := range schemas {
 }
 ```
 
-- **SQL (`sources/sql`)**: Queries `information_schema.columns` filtered by `schemaName` (default `public` for PostgreSQL).
+- The SQL connector scopes metadata discovery to the configured schema. The default is `public` for PostgreSQL and the connection’s current database or schema for MySQL, SQL Server and Oracle. It uses the SQLite catalog for attached databases and Oracle’s `ALL_TAB_COLUMNS` for Oracle.
 - **NoSQL (`sources/nosql`)**: Lists collections and samples documents to infer field names and Go types.
 - **Generic (`sources/generic`)**: Inspects loaded JSON/CSV collections.
 

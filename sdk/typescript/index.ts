@@ -45,6 +45,7 @@ export interface ValidationResult {
   guide_version: string;
   guide_status: 'active' | 'draft';
   build_maturity: string;
+  dependency_mode: 'embedded-r4' | 'pinned-cache';
   profile_url?: string;
   issues: ValidationIssue[];
 }
@@ -123,6 +124,7 @@ export interface BundleResult {
  * const client = new KenyaFHIRClient('http://localhost:8080');
  * const res = await client.toFHIR('patient_mapping', {
  *   patient_id: 'P10023',
+ *   sha_number: 'SHA-900123',
  *   full_name: 'Jane Wanjiku',
  *   birth_date: '1995-06-10',
  *   gender: 'female',
@@ -131,13 +133,12 @@ export interface BundleResult {
  */
 export class KenyaFHIRClient {
   private readonly baseUrl: string;
+  private readonly apiToken?: string;
 
   /**
    * Create a client targeting the given `kenya-fhir serve` base URL.
    * @param baseUrl Base URL without trailing slash (defaults to `http://localhost:8080`).
    */
-  private readonly apiToken?: string;
-
   constructor(baseUrl: string = 'http://localhost:8080', apiToken?: string) {
     const endpoint = new URL(baseUrl);
     const local = ['localhost', '[::1]'].includes(endpoint.hostname) || /^127\.(\d{1,3}\.){2}\d{1,3}$/.test(endpoint.hostname);
@@ -182,10 +183,11 @@ export class KenyaFHIRClient {
   }
 
   /** Convert an incoming FHIR R4 resource back to the application's schema using a registered mapping. */
-  async fromFHIR(mapping: string, resource: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async fromFHIR(mapping: string, resource: Record<string, unknown>, strict = false): Promise<Record<string, unknown>> {
     const body = await this.requestJson<{ data: Record<string, unknown> }>('/v1/transform/from-fhir', 'POST', {
       mapping,
       resource,
+      strict,
     });
     return body.data;
   }
@@ -202,11 +204,12 @@ export class KenyaFHIRClient {
   /** Compose and validate a FHIR R4 Bundle from mapping items or pre-built resources. */
   async composeBundle(
     items: BundleItem[],
-    options: { type?: string; useUuids?: boolean; resolveRefs?: boolean } = {},
+    options: { type?: string; useUuids?: boolean; fullUrlBase?: string; resolveRefs?: boolean } = {},
   ): Promise<BundleResult> {
     return this.requestJson<BundleResult>('/v1/bundle', 'POST', {
       type: options.type || 'transaction',
       use_uuids: options.useUuids ?? true,
+      full_url_base: options.fullUrlBase,
       resolve_refs: options.resolveRefs ?? true,
       items,
     });
@@ -261,12 +264,35 @@ export class KenyaFHIRClient {
       signal: AbortSignal.timeout(30_000),
     };
     if (body !== undefined) {
-      init.body = JSON.stringify(body);
+      const bytes = new TextEncoder().encode(JSON.stringify(body));
+      if (bytes.length > 4 << 20) throw new Error("Engine request exceeds 4 MiB");
+      init.body = bytes;
     }
     const res = await fetch(`${this.baseUrl}${path}`, init);
     if (!res.ok) {
+      await res.body?.cancel();
       throw new Error(`${method} ${path} failed (${res.status})`);
     }
-    return (await res.json()) as T;
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('Empty engine response');
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 8 << 20) {
+          await reader.cancel();
+          throw new Error('Engine response exceeds 8 MiB');
+        }
+        chunks.push(decoder.decode(value, { stream: true }));
+      }
+      chunks.push(decoder.decode());
+      return JSON.parse(chunks.join('')) as T;
+    } finally {
+      reader.releaseLock();
+    }
   }
 }

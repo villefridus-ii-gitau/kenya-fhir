@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
- "strings"
 
 	"github.com/kenya-fhir/kenya-fhir/engine"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
@@ -25,6 +25,8 @@ profile: kenya-core-patient
 id_field: patient_id
 fields:
   patient_id:
+    target: id
+  sha_number:
     target: identifier[shaNumber].value
   full_name:
     targets:
@@ -43,8 +45,10 @@ fields:
 		t.Fatal(err)
 	}
 
-	srv, err := Mount(http.NewServeMux(),adapter,MountOptions{AllowConfigurationWrites:true,EnableUI:true})
-	if err != nil { t.Fatal(err) }
+	srv, err := Mount(http.NewServeMux(), adapter, MountOptions{AllowConfigurationWrites: true, EnableUI: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 1. Health & Guides & Profiles
 	rec := httptest.NewRecorder()
@@ -84,7 +88,7 @@ fields:
 	}
 
 	// 3. Transform to FHIR & back from FHIR
-	body := `{"mapping":"patient_mapping","record":{"patient_id":"P10023","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}}`
+	body := `{"mapping":"patient_mapping","record":{"patient_id":"P10023","sha_number":"SHA-900123","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}}`
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/transform/to-fhir", bytes.NewBufferString(body)))
 	if rec.Code != http.StatusOK {
@@ -112,7 +116,7 @@ fields:
 		t.Fatalf("unexpected /v1/validate response: %d %s", rec.Code, rec.Body.String())
 	}
 
-	bundleReq := `{"type":"transaction","use_uuids":true,"resolve_refs":true,"items":[{"MappingName":"patient_mapping","Record":{"patient_id":"P10023","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}}]}`
+	bundleReq := `{"type":"transaction","use_uuids":true,"resolve_refs":true,"items":[{"MappingName":"patient_mapping","Record":{"patient_id":"P10023","sha_number":"SHA-900123","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}}]}`
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/bundle", bytes.NewBufferString(bundleReq)))
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"resourceType":"Bundle"`)) {
@@ -185,7 +189,7 @@ func TestMountPredefinedRoutesSmart404AndVerifyAPI(t *testing.T) {
 	}
 
 	// 2. Call predefined route directly with plain record JSON
-	patientJSON := `{"patient_id":"P10023","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}`
+	patientJSON := `{"patient_id":"P10023","sha_number":"SHA-900123","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}`
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/fhir/v1/core/patients", bytes.NewBufferString(patientJSON)))
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"valid":true`)) {
@@ -212,7 +216,7 @@ func TestMountPredefinedRoutesSmart404AndVerifyAPI(t *testing.T) {
 		"cases": [{
 			"name": "valid patient",
 			"route_id": "core.patient.to_fhir",
-			"records": [{"patient_id":"P10023","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}],
+			"records": [{"patient_id":"P10023","sha_number":"SHA-900123","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}],
 			"expect": {"status_code": 200, "fhir_valid": true, "resource_type": "Patient"}
 		}]
 	}`
@@ -232,20 +236,27 @@ func TestMountPredefinedRoutesSmart404AndVerifyAPI(t *testing.T) {
 }
 
 func TestServerInputAndConfigurationBoundaries(t *testing.T) {
-	adapter,err:=engine.NewAdapter(engine.Config{})
-	if err!=nil { t.Fatal(err) }
-	srv:=NewServer(adapter)
-	for _, tc := range []struct {path,body string; code int}{
-		{"/v1/validate", "{} {}",400},
-		{"/v1/validate", strings.Repeat(" ",maxRequestBytes+1),413},
-		{"/v1/routes/import", `{"pack":"core"}`,403},
-		{"/v1/mappings", `{"spec":"example"}`,403},
-		{"/v1/verify/run", `{"cases":[{"path":"/health","records":[{}]}]}`,400},
+	adapter, err := engine.NewAdapter(engine.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(adapter)
+	for _, tc := range []struct {
+		path, body string
+		code       int
+	}{
+		{"/v1/validate", "{} {}", 400},
+		{"/v1/validate", strings.Repeat(" ", maxRequestBytes+1), 413},
+		{"/v1/routes/import", `{"pack":"core"}`, 403},
+		{"/v1/mappings", `{"spec":"example"}`, 403},
+		{"/v1/verify/run", `{"cases":[{"path":"/health","records":[{}]}]}`, 400},
 	} {
-		w:=httptest.NewRecorder()
-		r:=httptest.NewRequest("POST",tc.path,strings.NewReader(tc.body))
-		r.ContentLength=-1
-		srv.ServeHTTP(w,r)
-		if w.Code!=tc.code || w.Header().Get("Cache-Control")!="no-store" {t.Errorf("%s: %d",tc.path,w.Code)}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		r.ContentLength = -1
+		srv.ServeHTTP(w, r)
+		if w.Code != tc.code || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d", tc.path, w.Code)
+		}
 	}
 }

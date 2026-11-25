@@ -75,7 +75,7 @@ guide: core
 resource: Patient
 profile: kenya-core-patient
 fields:
-  patient_id:
+  sha_number:
     target: identifier[shaNumber].value
 `))
 	upgraded := &profiles.ProfileDefinition{

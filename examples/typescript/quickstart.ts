@@ -2,7 +2,7 @@
  * Quickstart example for the Kenya FHIR TypeScript SDK.
  *
  * Start the server first:
- *   ./bin/kenya-fhir serve --addr :8080 --mappings ./examples/mappings
+ *   ./bin/kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings
  *
  * Then run with Node 22+/25+:
  *   node examples/typescript/quickstart.ts
@@ -11,13 +11,14 @@
 import { KenyaFHIRClient } from '../../sdk/typescript/index.ts';
 
 async function main(): Promise<void> {
-  const client = new KenyaFHIRClient('http://localhost:8080');
+  const client = new KenyaFHIRClient(process.env.KENYA_FHIR_URL, process.env.KENYA_FHIR_API_TOKEN);
 
   const guides = await client.listGuides();
   console.log(`Loaded ${guides.length} Kenya DHA guides:`, guides.map((g) => `${g.id}@${g.version}`).join(', '));
 
   const transformed = await client.toFHIR('patient_mapping', {
     patient_id: 'P10023',
+    sha_number: 'SHA-900123',
     full_name: 'Jane Wanjiku',
     birth_date: '1995-06-10',
     gender: 'female',
@@ -32,6 +33,7 @@ async function main(): Promise<void> {
       MappingName: 'patient_mapping',
       Record: {
         patient_id: 'P10023',
+        sha_number: 'SHA-900123',
         full_name: 'Jane Wanjiku',
         birth_date: '1995-06-10',
         gender: 'female',

@@ -31,7 +31,10 @@ def main() -> None:
     print("   SHA identifier:", fhir_patient["identifier"][0])
 
     # 2. Reverse-map incoming FHIR Patient back into application fields
-    fhir_patient["maritalStatus"] = {"text": "Married"}
+    fhir_patient["maritalStatus"] = {
+        "coding": [{"system": "http://terminology.hl7.org/CodeSystem/v3-MaritalStatus", "code": "M"}],
+        "text": "Married",
+    }
     app_data = core_adapter.from_fhir("patient_mapping", fhir_patient)
     print("2. Reverse-mapped patient:", app_data["full_name"], "unmapped keys:", list(app_data.get("_unmapped_fhir", {}).keys()))
 

@@ -14,7 +14,7 @@ Application Record (JSON / map / dict)
   ▼  mapping.Engine (declarative YAML/JSON or StructureMap)
 FHIR R4 Resource / Bundle
   │
-  ▼  validation.Validator + terminology.Registry + profiles.Registry
+  ▼  validation.Validator (R4 engine and the selected DHA package)
 ValidationResult (+ OperationOutcome)
   │
   ▼  mapping.Engine (FromFHIR)
@@ -47,7 +47,7 @@ SQL / NoSQL / CSV / JSON ──▶ sources.Connector (DiscoverSchema, FetchRecor
 | [`profiles`](../profiles/registry.go) | Registry of all 6 Kenya DHA IGs, package aliases, SHA-256 package auditing (`PackageManager`), and upgrade diffing (`DiffProfiles`). |
 | [`terminology`](../terminology/terminology.go) | ValueSet code checks, approved `ConceptMap` translations (`ErrUnmappedClinicalCode`), and official Kenya identifier system URIs. |
 | [`mapping`](../mapping/engine.go) | Bidirectional YAML/JSON mapping parser, transforms, named slices, and HL7 FHIR R4 `StructureMap` export/import. |
-| [`validation`](../validation/validator.go) | Parent-scoped cardinality checks, FHIR date/dateTime/Reference validation, ValueSet binding checks, Bundle validation, and `OperationOutcome` conversion. |
+| [`validation`](../validation/validator.go) | Local FHIR R4 validation against the published snapshots, FHIRPath invariants, slices, terminology bindings and Bundle rules. Includes `OperationOutcome` conversion. |
 | [`sources`](../sources/connector.go) | Mode B `Connector` interface with `generic` (in-memory/CSV/JSON), `sql` (PostgreSQL, MySQL, SQLite, SQL Server, Oracle), and `nosql` (MongoDB/Redis/CouchDB abstraction). |
 | [`exchange`](../exchange/client.go) | HIE/SHA HTTP client with `StageProduction` certification gating (`ErrCertificationRequired`), retries, rate limiting, and PHI-redacted audit records. |
 | [`engine`](../engine/adapter.go) | Unified `FHIRAdapter` combining Mode A and Mode B workflows. |
@@ -61,4 +61,6 @@ Many DHA pages advertise `active` status while the underlying `package.json` set
 
 ## Certification Stage Gating
 
-Generating a valid eClaims `Bundle` is distinct from being certified to submit live claims. `exchange.Client` enforces `ErrCertificationRequired` when `Stage == StageProduction` unless both `CertificationAttested == true` and a non-empty `CertificationID` are provided.
+The high-level `FHIRAdapter.ExchangeBundle` validates the outgoing Bundle and requires the pinned dependency cache for production. `exchange.Client` provides the lower-level transport. A deploying organization obtains its certification and endpoint credentials from the receiving authority. `exchange.Client` enforces `ErrCertificationRequired` when `Stage == StageProduction` unless both `CertificationAttested == true` and a non-empty `CertificationID` are provided.
+
+The exchange client uses HTTPS outside a loopback sandbox. Set `exchange.Config.Transport` for an endpoint that requires a private CA or mutual TLS. The client keeps the latest 256 audit entries by default. They contain the destination host, outcome, retry count and a resource-type summary. Use `ExchangeResponse.Audit` for operational logging. `ExchangeResponse.Body`, `RawBody` and row-level verification reports can contain clinical data and require the same access controls as the source records.

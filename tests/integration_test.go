@@ -52,8 +52,14 @@ func TestAllSixKenyaGuidesEndToEnd(t *testing.T) {
 		t.Fatalf("expected patient_mapping to pass Kenya Core validation, err=%v issues=%+v", err, coreRes.Validation.Issues)
 	}
 	roundTrip, err := adapter.FromFHIR("patient_mapping", coreRes.Resource)
-	if err != nil || roundTrip["patient_id"] != "P10023" || roundTrip["full_name"] != "Jane Wanjiku" {
+	if err != nil || roundTrip["patient_id"] != "P10023" || roundTrip["sha_number"] != "SHA-900123" || roundTrip["full_name"] != "Jane Wanjiku" {
 		t.Fatalf("unexpected round-trip output: %+v err=%v", roundTrip, err)
+	}
+
+	delete(samplePatient, "sha_number")
+	unidentified, err := adapter.ToFHIR("patient_mapping", samplePatient)
+	if err != nil || unidentified.Validation.Valid {
+		t.Fatal("hospital record ID cannot satisfy the SHA identifier invariant")
 	}
 
 	// 3. eClaims (v0.1.0 draft) from examples/data/eclaims_claim.json

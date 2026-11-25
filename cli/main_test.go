@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,8 +132,8 @@ func TestCLISubcommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = db.Exec(`
-		CREATE TABLE patients (patient_id TEXT, full_name TEXT, birth_date TEXT, gender TEXT);
-		INSERT INTO patients VALUES ('P10023', 'Jane Wanjiku', '1995-06-10', 'female');
+		CREATE TABLE patients (patient_id TEXT, sha_number TEXT, full_name TEXT, birth_date TEXT, gender TEXT);
+		INSERT INTO patients VALUES ('P10023', 'SHA-900123', 'Jane Wanjiku', '1995-06-10', 'female');
 	`)
 	_ = db.Close()
 	if err != nil {
@@ -142,12 +145,43 @@ func TestCLISubcommands(t *testing.T) {
 		t.Fatalf("verify sqlite pass failed (code=%d): %s", code, out)
 	}
 
+	// A standalone schema override must also apply to a DSN supplied by the suite.
+	suitePath := filepath.Join(t.TempDir(), "sqlite.yaml")
+	suite := fmt.Sprintf("database:\n  dialect: sqlite\n  dsn: %q\ncases:\n  - route_id: core.patient.to_fhir\n    table: patients\n", dbPath)
+	if err := os.WriteFile(suitePath, []byte(suite), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, code = runCLI("verify", "--suite", suitePath, "--db-schema", "other_clinic")
+	if code != 2 || !strings.Contains(out, "other_clinic") {
+		t.Fatalf("verify did not use the selected schema (code=%d): %s", code, out)
+	}
+
 	db, _ = sql.Open("sqlite", dbPath)
-	_, _ = db.Exec(`INSERT INTO patients VALUES ('P_BAD', 'OneName', '2026-02-30', 'X')`)
+	_, _ = db.Exec(`INSERT INTO patients VALUES ('P_BAD', NULL, 'OneName', '2026-02-30', 'X')`)
 	_ = db.Close()
 
 	out, code = runCLI("verify", "--route", "core.patient.to_fhir", "--db-dialect", "sqlite", "--db-dsn", dbPath, "--table", "patients")
 	if code != 2 || !strings.Contains(out, "[FAIL]") || !strings.Contains(out, "P_BAD") {
 		t.Fatalf("expected exit 2 with P_BAD diagnostics, got code=%d out=%s", code, out)
+	}
+}
+
+func TestServeAuthenticationAndLoopbackHosts(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for _, tc := range []struct {
+		host, token, auth string
+		status            int
+	}{
+		{"localhost", "", "", 204}, {"[::1]:8080", "", "", 204}, {"example.invalid", "", "", 403},
+		{"localhost", "test-token", "", 401}, {"localhost", "test-token", "Bearer test-token", 204},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/health", nil)
+		r.Host = tc.host
+		r.Header.Set("Authorization", tc.auth)
+		w := httptest.NewRecorder()
+		serveHandler(next, tc.token, true).ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("host %q, want status %d, got %d", tc.host, tc.status, w.Code)
+		}
 	}
 }

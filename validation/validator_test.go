@@ -1,10 +1,12 @@
 package validation
 
 import (
+	"encoding/json"
+	"os"
+	"sync"
 	"testing"
- "encoding/json"
- "os"
- "sync"
+
+	"github.com/gofhir/validator/v2/pkg/logger"
 
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 	"github.com/kenya-fhir/kenya-fhir/terminology"
@@ -90,6 +92,73 @@ func TestValidateKenyaCorePatient(t *testing.T) {
 	complete["contact"] = []any{map[string]any{}}
 	if badContact := v.ValidateResource(profiles.GuideCore, "1.0.0", "kenya-core-patient", complete); badContact.Valid {
 		t.Fatalf("expected empty Patient.contact to fail pat-1")
+	}
+}
+
+func TestExplicitBaseResource(t *testing.T) {
+	v := NewValidator(nil, nil)
+	base := "http://hl7.org/fhir/StructureDefinition/Patient"
+	patient := map[string]any{"resourceType": "Patient", "id": "supporting"}
+	baseResult := v.ValidateResource(profiles.GuideERx, "", base, patient)
+	if !baseResult.Valid || baseResult.ProfileURL != base {
+		t.Fatalf("supporting R4 Patient: %+v", baseResult)
+	}
+	patient["meta"] = map[string]any{"profile": []any{base}}
+	if v.ValidateResource(profiles.GuideCore, "", "", patient).Valid {
+		t.Error("an inbound base declaration relaxed Kenya Core Patient constraints")
+	}
+}
+
+func TestExternalValueSetExpansionIsIsolated(t *testing.T) {
+	const terminologyBase = "https://fhir.dha.go.ke/terminology/CodeSystem/"
+	const mms = "http://id.who.int/icd/release/11/mms"
+	concept := func(system, code string) map[string]any {
+		return map[string]any{"coding": []any{map[string]any{"system": system, "code": code}}}
+	}
+	resource := map[string]any{
+		"resourceType": "Condition", "id": "example",
+		"meta":               map[string]any{"profile": []any{"https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-condition"}},
+		"clinicalStatus":     concept(terminologyBase+"condition-clinical-status-cs", "ACTIVE"),
+		"verificationStatus": concept(terminologyBase+"condition-verification-status-cs", "CONFIRMED"),
+		"category":           []any{concept(terminologyBase+"condition-category-cs", "ENCOUNTER-DIAGNOSIS")},
+		"code":               concept(mms, "3A00"), "subject": map[string]any{"reference": "Patient/example"},
+		"encounter": map[string]any{"reference": "Encounter/example"}, "recordedDate": "2026-08-01",
+		"onsetDateTime": "2026-08-01", "asserter": map[string]any{"reference": "Practitioner/example"},
+	}
+	terms := terminology.NewRegistry()
+	v := NewValidator(nil, terms)
+	check := func(v *Validator, want bool) {
+		t.Helper()
+		res := v.ValidateResource(profiles.GuideCore, "", "", resource)
+		if res.Valid != want {
+			t.Fatalf("want valid=%v: %+v", want, res.Issues)
+		}
+	}
+	check(v, false)
+	terms.RegisterValueSet(mms, []terminology.Coding{{System: mms, Code: "3A00"}})
+	check(v, true)
+	check(NewValidator(nil, nil), false)
+}
+
+func TestPublishedSnapshots(t *testing.T) {
+	v := NewValidator(nil, nil)
+	for _, g := range v.profiles.ListGuides() {
+		t.Run(string(g.ID), func(t *testing.T) {
+			native, err := v.compiled(g, v.profiles.Archive(g.ID)).load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range v.profiles.ListProfiles(g.ID) {
+				sd := native.Registry().GetByCanonical(p.CanonicalURL, p.Version)
+				if sd == nil || sd.Type != p.ResourceType || sd.PackageID != g.PackageName+"#"+g.Version {
+					t.Errorf("%s did not resolve in the published package", p.ID)
+					continue
+				}
+				if err := native.Registry().EnsureSnapshot(t.Context(), sd); err != nil || sd.Snapshot == nil || len(sd.Snapshot.Element) == 0 {
+					t.Errorf("%s has no usable snapshot: %v", p.ID, err)
+				}
+			}
+		})
 	}
 }
 
@@ -197,9 +266,13 @@ func TestValidateEClaimsDraftNoticeAndBundle(t *testing.T) {
 	}
 	found := false
 	for _, iss := range res.Issues {
-		if iss.Code == "REQUIRED_FIELD_MISSING" && iss.Path == "Bundle.entry[0].resource.insurer" { found = true }
+		if iss.Code == "REQUIRED_FIELD_MISSING" && iss.Path == "Bundle.entry[0].resource.insurer" {
+			found = true
+		}
 	}
-	if !found { t.Fatal("missing eClaims insurer was not reported") }
+	if !found {
+		t.Fatal("missing eClaims insurer was not reported")
+	}
 	if res.GuideStatus != profiles.StatusDraft {
 		t.Fatalf("expected GuideStatus=draft for eClaims, got %s", res.GuideStatus)
 	}
@@ -211,30 +284,63 @@ func TestValidateEClaimsDraftNoticeAndBundle(t *testing.T) {
 
 func TestPublishedPatientInvariantAndConcurrentValidation(t *testing.T) {
 	raw, err := os.ReadFile("../examples/data/valid_patient_fhir.json")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var patient map[string]any
-	if err = json.Unmarshal(raw,&patient); err!=nil { t.Fatal(err) }
-	v:=NewValidator(nil,nil)
+	if err = json.Unmarshal(raw, &patient); err != nil {
+		t.Fatal(err)
+	}
+	v := NewValidator(nil, nil)
 	var wg sync.WaitGroup
-	for i:=0; i<8; i++ {
+	for i := 0; i < 8; i++ {
 		wg.Add(1)
-		go func(){ defer wg.Done()
-			for j:=0;j<3;j++ { if !v.ValidateResource(profiles.GuideCore,"1.0.0","",patient).Valid { t.Error("published Patient failed") } }
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 3; j++ {
+				if !v.ValidateResource(profiles.GuideCore, "1.0.0", "", patient).Valid {
+					t.Error("published Patient failed")
+				}
+			}
 		}()
 	}
 	wg.Wait()
-	patient["identifier"] = []any{map[string]any{"system":"urn:example:local","value":"synthetic"}}
-	if v.ValidateResource(profiles.GuideCore,"1.0.0","",patient).Valid { t.Error("missing national identifier system was accepted") }
+	patient["identifier"] = []any{map[string]any{"system": "urn:example:local", "value": "synthetic"}}
+	if v.ValidateResource(profiles.GuideCore, "1.0.0", "", patient).Valid {
+		t.Error("missing national identifier system was accepted")
+	}
+}
+
+func TestPinnedCacheAndAmbiguousProfile(t *testing.T) {
+	v := NewValidatorWithPackageCache(nil, t.TempDir())
+	result := v.ValidateResource(profiles.GuideCore, "", "kenya-core-patient", map[string]any{"resourceType": "Patient"})
+	if result.Valid || result.DependencyMode != "pinned-cache" || result.Issues[len(result.Issues)-1].Code != "PACKAGE_UNAVAILABLE" {
+		t.Fatalf("missing dependencies: %+v", result)
+	}
+	result = NewValidatorWithPackageCache(nil, "").ValidateResource(profiles.GuideEMS, "", "", map[string]any{"resourceType": "Observation"})
+	if result.Valid || result.Issues[len(result.Issues)-1].Code != "PROFILE_RESOLUTION_ERROR" {
+		t.Fatalf("ambiguous EMS Observation: %+v", result)
+	}
 }
 
 func BenchmarkKenyaCorePatient(b *testing.B) {
-	raw,err:=os.ReadFile("../examples/data/valid_patient_fhir.json")
-	if err!=nil { b.Fatal(err) }
+	logger.Default().SetLevel(logger.LevelNone)
+	raw, err := os.ReadFile("../examples/data/valid_patient_fhir.json")
+	if err != nil {
+		b.Fatal(err)
+	}
 	var patient map[string]any
-	if err=json.Unmarshal(raw,&patient); err!=nil { b.Fatal(err) }
-	v:=NewValidator(nil,nil)
-	if !v.ValidateResource(profiles.GuideCore,"1.0.0","",patient).Valid { b.Fatal("invalid benchmark fixture") }
+	if err = json.Unmarshal(raw, &patient); err != nil {
+		b.Fatal(err)
+	}
+	v := NewValidator(nil, nil)
+	if !v.ValidateResource(profiles.GuideCore, "1.0.0", "", patient).Valid {
+		b.Fatal("invalid benchmark fixture")
+	}
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i:=0;i<b.N;i++ { if !v.ValidateResource(profiles.GuideCore,"1.0.0","",patient).Valid { b.Fatal("validation failed") } }
+	for b.Loop() {
+		if !v.ValidateResource(profiles.GuideCore, "1.0.0", "", patient).Valid {
+			b.Fatal("validation failed")
+		}
+	}
 }

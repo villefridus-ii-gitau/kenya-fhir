@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kenya-fhir/kenya-fhir/sources"
+	store "github.com/kenya-fhir/kenya-fhir/sources/internal/records"
 )
 
 // Connector is a database-agnostic in-memory/JSON/CSV implementation of sources.Connector.
@@ -80,7 +81,9 @@ func (c *Connector) LoadCSV(collection string, r io.Reader) error {
 func (c *Connector) AddRecords(collection string, records ...map[string]any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.collections[collection] = append(c.collections[collection], records...)
+	for _, row := range records {
+		c.collections[collection] = append(c.collections[collection], store.Clone(row))
+	}
 }
 
 func (c *Connector) Name() string { return "generic" }
@@ -108,7 +111,7 @@ func (c *Connector) DiscoverSchema(context.Context) ([]sources.TableSchema, erro
 	return out, nil
 }
 
-func (c *Connector) FetchRecords(_ context.Context, collection string, opts sources.QueryOptions) ([]map[string]any, error) {
+func (c *Connector) FetchRecords(ctx context.Context, collection string, opts sources.QueryOptions) ([]map[string]any, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	recs, ok := c.collections[collection]
@@ -116,22 +119,7 @@ func (c *Connector) FetchRecords(_ context.Context, collection string, opts sour
 		return nil, fmt.Errorf("collection %q not found", collection)
 	}
 
-	var filtered []map[string]any
-	for _, r := range recs {
-		if matchesFilters(r, opts.Filters) {
-			filtered = append(filtered, r)
-		}
-	}
-
-	start := opts.Offset
-	if start > len(filtered) {
-		return []map[string]any{}, nil
-	}
-	end := len(filtered)
-	if opts.Limit > 0 && start+opts.Limit < end {
-		end = start + opts.Limit
-	}
-	return filtered[start:end], nil
+	return store.Page(ctx, recs, opts.Filters, opts.Limit, opts.Offset)
 }
 
 func (c *Connector) StreamRecords(ctx context.Context, collection string, opts sources.QueryOptions) (<-chan map[string]any, <-chan error) {
@@ -183,19 +171,10 @@ func (c *Connector) TrackChanges(_ context.Context, collection, since string) ([
 			Operation:  "upsert",
 			RecordID:   id,
 			Timestamp:  ts,
-			Record:     r,
+			Record:     store.Clone(r),
 		})
 	}
 	return events, nil
 }
 
 func (c *Connector) Close() error { return nil }
-
-func matchesFilters(rec, filters map[string]any) bool {
-	for k, expected := range filters {
-		if fmt.Sprint(rec[k]) != fmt.Sprint(expected) {
-			return false
-		}
-	}
-	return true
-}

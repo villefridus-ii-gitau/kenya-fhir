@@ -17,7 +17,7 @@ cases:
         - resource.name[0].given[0]
       equals:
         resource.id: "{{patient_id}}"
-        resource.identifier[shaNumber].value: "{{patient_id}}"
+        resource.identifier[shaNumber].value: "{{sha_number}}"
         resource.gender: "{{gender}}"
       round_trip: true
       reverse_route_id: core.patient.from_fhir

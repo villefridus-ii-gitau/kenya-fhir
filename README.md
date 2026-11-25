@@ -11,6 +11,24 @@ A database-agnostic, framework-agnostic, bidirectional **FHIR R4 Transformation,
 | `ems` | `fhir.kenyaEmergencyIG` (alias `ke.fhir.ems`) | `1.0.0` | `active` | `ci-local-build` | `https://fhir.dha.go.ke/ems` |
 | `nccp` | `ke.fhir.nccp` | `1.0.0` | `active` | `ci-local-build` | `https://fhir.dha.go.ke/nccp` |
 
+The SDK embeds the complete archives for these six guides. They contain **139 resource profiles** for FHIR R4 4.0.1, together with their published extensions, ValueSets and CodeSystems. The versions above are pinned. Inspect `ValidationResult.Issues` for errors and publication notices, including the draft status of eClaims, KPS and eRx. [DHA implementation guides](https://fhir.dha.go.ke/ig/core/)
+
+## Reuse in an application
+
+Prepare the guide dependencies once on the build or deployment host. The installer checks the SHA-256 digest of all 16 locked releases, including HL7 R4 core and DICOM, before extraction. Give the running service read-only access to the prepared directory. Validation runs locally.
+
+```bash
+python3 scripts/prepare_fhir_packages.py .dha-cache/hl7
+export KENYA_FHIR_PACKAGE_CACHE="$PWD/.dha-cache/hl7"
+go build -o bin/kenya-fhir ./cli
+```
+
+The shipped Patient mapping takes `patient_id` and `sha_number` separately. Supply an actual SHA identifier in `sha_number` when adapting a hospital schema. [Patient mapping](examples/mappings/patient_mapping.yaml)
+
+Create one adapter per application configuration and reuse it across requests. Each guide loads on first use and retains its compiled definitions. Use `StrictValidation: true` in Go, `strict=True` in Python, or `serve --strict` for the HTTP service. A report with `dependency_mode: "pinned-cache"` used the installed dependencies. The engine’s production Bundle exchange requires this configuration. [Conformance and dependency setup](docs/schema-validation.md)
+
+The standalone server binds to loopback by default. An external listener requires TLS and a bearer token. When mounting the Go handler, the host application owns authentication, user permissions and TLS. Production HIE/SHA credentials, authorization and DHA certification apply to the deployed integration. [HTTP configuration](docs/api-and-cli.md) · [DHA certification](https://certification.dha.go.ke/regulatory-guide)
+
 ## Architecture Overview
 
 - **Mode A (Data transformation only)**: Pass plain objects, maps, or JSON from any database or framework (`PostgreSQL`, `MySQL`, `MongoDB`, `Django`, `Go`, `Kotlin`, REST APIs) with zero database credentials or ORM coupling.
@@ -23,10 +41,13 @@ A database-agnostic, framework-agnostic, bidirectional **FHIR R4 Transformation,
 
 ### 1. Build CLI & Run Tests
 
+The module specifies Go 1.27.4. The pinned package cache uses approximately 601 MiB of disk space for these releases and can be shared read-only by several processes.
+
 ```bash
 # Run all Go unit, integration, and Example* tests
 go vet ./...
-go test -race -cover ./...
+go test -race -p 1 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
 # Build the CLI binary
 go build -o bin/kenya-fhir ./cli
@@ -58,7 +79,7 @@ go build -o bin/kenya-fhir ./cli
   --input ./examples/data/invalid_patient_fhir.json
 
 # Start the HTTP REST API & Studio UI on :8080
-./bin/kenya-fhir serve --addr :8080 --mappings ./examples/mappings
+./bin/kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings
 ```
 
 ### 3. Go SDK
@@ -97,8 +118,9 @@ app_data = adapter.from_fhir("patient_mapping", fhir_patient)
 Run Python tests & quickstart:
 
 ```bash
-cd sdk/python && PYTHONPATH=. python3 -m unittest discover -s tests -v
-cd ../.. && PYTHONPATH=sdk/python python3 examples/python/quickstart.py
+export KENYA_FHIR_CLI="$PWD/bin/kenya-fhir"
+PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
+PYTHONPATH=sdk/python python3 examples/python/quickstart.py
 ```
 
 ### 5. TypeScript SDK
@@ -117,3 +139,9 @@ node --test sdk/typescript/index.test.ts
 - [Go, Python & TypeScript SDK Guide](docs/sdks.md)
 - [Mapping Spec JSON Schema](examples/schemas/mapping-spec.schema.json)
 - [Sample Mappings](examples/mappings/) and [Sample Payloads & Validation Fixtures](examples/data/)
+
+## Guide attribution
+
+The six archives in `profiles/packages` are distributed as published by the Digital Health Agency, Kenya. The ePrescription guide is © 2025+ Digital Health Agency, Kenya and licensed under CC BY 4.0. The SDK’s eRx mapping and synthetic fixture adapt the publisher’s examples. Kenya Pharmacy and Poisons Board terminology distributed through Open Concept Lab has separate terms. [Kenya ePrescription guide and notices](https://fhir.dha.go.ke/ig/erx/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+The Core, eClaims, KPS, EMS and NCCP package manifests declare CC0 1.0. Individual third-party terminologies retain their own notices. [DHA guide directory](https://fhir.dha.go.ke/ig/core/) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)

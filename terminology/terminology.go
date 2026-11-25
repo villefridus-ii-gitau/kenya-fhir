@@ -3,8 +3,10 @@
 package terminology
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +53,7 @@ type Registry struct {
 	mu          sync.RWMutex
 	valueSets   map[string]*ValueSet
 	conceptMaps map[string]*ConceptMap
+	expansions  *Expansions
 }
 
 // NewRegistry returns a Registry preloaded with Kenya DHA and FHIR R4 core ValueSets and ConceptMaps.
@@ -64,19 +67,19 @@ func NewRegistry() *Registry {
 }
 
 func (r *Registry) seedDefaults() {
-	r.RegisterValueSet("https://fhir.dha.go.ke/terminology/ValueSet/administrative-gender-vs", []Coding{
+	r.registerValueSet("https://fhir.dha.go.ke/terminology/ValueSet/administrative-gender-vs", []Coding{
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "male", Display: "Male"},
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "female", Display: "Female"},
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "other", Display: "Other"},
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "unknown", Display: "Unknown"},
 	})
-	r.RegisterValueSet("http://hl7.org/fhir/ValueSet/administrative-gender", []Coding{
+	r.registerValueSet("http://hl7.org/fhir/ValueSet/administrative-gender", []Coding{
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "male", Display: "Male"},
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "female", Display: "Female"},
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "other", Display: "Other"},
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "unknown", Display: "Unknown"},
 	})
-	r.RegisterValueSet("http://hl7.org/fhir/ValueSet/marital-status", []Coding{
+	r.registerValueSet("http://hl7.org/fhir/ValueSet/marital-status", []Coding{
 		{System: "http://terminology.hl7.org/CodeSystem/v3-MaritalStatus", Code: "S", Display: "Never Married"},
 		{System: "http://terminology.hl7.org/CodeSystem/v3-MaritalStatus", Code: "M", Display: "Married"},
 		{System: "http://terminology.hl7.org/CodeSystem/v3-MaritalStatus", Code: "D", Display: "Divorced"},
@@ -84,18 +87,18 @@ func (r *Registry) seedDefaults() {
 		{System: "http://terminology.hl7.org/CodeSystem/v3-MaritalStatus", Code: "U", Display: "Unmarried"},
 		{System: "http://terminology.hl7.org/CodeSystem/v3-NullFlavor", Code: "UNK", Display: "Unknown"},
 	})
-	r.RegisterValueSet("http://hl7.org/fhir/ValueSet/fm-status", []Coding{
+	r.registerValueSet("http://hl7.org/fhir/ValueSet/fm-status", []Coding{
 		{System: "http://hl7.org/fhir/fm-status", Code: "active", Display: "Active"},
 		{System: "http://hl7.org/fhir/fm-status", Code: "cancelled", Display: "Cancelled"},
 		{System: "http://hl7.org/fhir/fm-status", Code: "draft", Display: "Draft"},
 		{System: "http://hl7.org/fhir/fm-status", Code: "entered-in-error", Display: "Entered in Error"},
 	})
-	r.RegisterValueSet("http://hl7.org/fhir/ValueSet/claim-use", []Coding{
+	r.registerValueSet("http://hl7.org/fhir/ValueSet/claim-use", []Coding{
 		{System: "http://hl7.org/fhir/claim-use", Code: "claim", Display: "Claim"},
 		{System: "http://hl7.org/fhir/claim-use", Code: "preauthorization", Display: "Preauthorization"},
 		{System: "http://hl7.org/fhir/claim-use", Code: "predetermination", Display: "Predetermination"},
 	})
-	r.RegisterValueSet("http://hl7.org/fhir/ValueSet/encounter-status", []Coding{
+	r.registerValueSet("http://hl7.org/fhir/ValueSet/encounter-status", []Coding{
 		{System: "http://hl7.org/fhir/encounter-status", Code: "planned"},
 		{System: "http://hl7.org/fhir/encounter-status", Code: "arrived"},
 		{System: "http://hl7.org/fhir/encounter-status", Code: "triaged"},
@@ -106,7 +109,7 @@ func (r *Registry) seedDefaults() {
 		{System: "http://hl7.org/fhir/encounter-status", Code: "entered-in-error"},
 		{System: "http://hl7.org/fhir/encounter-status", Code: "unknown"},
 	})
-	r.RegisterValueSet("http://hl7.org/fhir/ValueSet/observation-status", []Coding{
+	r.registerValueSet("http://hl7.org/fhir/ValueSet/observation-status", []Coding{
 		{System: "http://hl7.org/fhir/observation-status", Code: "registered"},
 		{System: "http://hl7.org/fhir/observation-status", Code: "preliminary"},
 		{System: "http://hl7.org/fhir/observation-status", Code: "final"},
@@ -116,7 +119,7 @@ func (r *Registry) seedDefaults() {
 		{System: "http://hl7.org/fhir/observation-status", Code: "entered-in-error"},
 		{System: "http://hl7.org/fhir/observation-status", Code: "unknown"},
 	})
-	r.RegisterValueSet("http://hl7.org/fhir/ValueSet/medicationrequest-status", []Coding{
+	r.registerValueSet("http://hl7.org/fhir/ValueSet/medicationrequest-status", []Coding{
 		{System: "http://hl7.org/fhir/CodeSystem/medicationrequest-status", Code: "active"},
 		{System: "http://hl7.org/fhir/CodeSystem/medicationrequest-status", Code: "on-hold"},
 		{System: "http://hl7.org/fhir/CodeSystem/medicationrequest-status", Code: "cancelled"},
@@ -126,7 +129,7 @@ func (r *Registry) seedDefaults() {
 		{System: "http://hl7.org/fhir/CodeSystem/medicationrequest-status", Code: "draft"},
 		{System: "http://hl7.org/fhir/CodeSystem/medicationrequest-status", Code: "unknown"},
 	})
-	r.RegisterValueSet("http://hl7.org/fhir/ValueSet/medicationrequest-intent", []Coding{
+	r.registerValueSet("http://hl7.org/fhir/ValueSet/medicationrequest-intent", []Coding{
 		{System: "http://hl7.org/fhir/CodeSystem/medicationrequest-intent", Code: "proposal"},
 		{System: "http://hl7.org/fhir/CodeSystem/medicationrequest-intent", Code: "plan"},
 		{System: "http://hl7.org/fhir/CodeSystem/medicationrequest-intent", Code: "order"},
@@ -159,17 +162,63 @@ func (r *Registry) seedDefaults() {
 		"vision":        {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "vision", Display: "Vision"},
 		"oral":          {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "oral", Display: "Oral"},
 	}
-	r.RegisterConceptMap("sha-claim-type","local","http://terminology.hl7.org/CodeSystem/claim-type",claims)
+	r.RegisterConceptMap("sha-claim-type", "local", "http://terminology.hl7.org/CodeSystem/claim-type", claims)
 	const eclaims = "https://fhir.dha.go.ke/terminology/CodeSystem/claim-type-cs"
-	local := make(map[string]Coding,len(claims))
-	for k,c := range claims { c.System=eclaims; local[k]=c }
-	r.RegisterConceptMap("eclaims-claim-type","local",eclaims,local)
+	local := make(map[string]Coding, len(claims))
+	for k, c := range claims {
+		c.System = eclaims
+		local[k] = c
+	}
+	r.RegisterConceptMap("eclaims-claim-type", "local", eclaims, local)
 }
 
-// RegisterValueSet adds or replaces a ValueSet definition.
+// Expansions is an immutable snapshot of application-supplied ValueSets for
+// terminology the published packages cannot resolve locally.
+type Expansions struct{ sets map[string]map[[2]string]bool }
+
+// Expansions returns the current snapshot, or nil before the first explicit registration.
+func (r *Registry) Expansions() *Expansions {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.expansions
+}
+
+// ValidateCodeInValueSet looks up membership by exact ValueSet canonical and coding system.
+func (e *Expansions) ValidateCodeInValueSet(ctx context.Context, system, code, canonical string) (bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
+	set, ok := e.sets[canonical]
+	return set[[2]string{system, code}], ok, nil
+}
+
+// ValidateCode leaves system-wide membership to the native terminology engine.
+func (*Expansions) ValidateCode(context.Context, string, string) (bool, error) {
+	return false, errors.New("a ValueSet binding is required for the local expansion")
+}
+
+// RegisterValueSet supplies a local expansion in addition to the published package terminology.
 func (r *Registry) RegisterValueSet(url string, codings []Coding) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.registerValueSet(url, codings)
+	sets := make(map[string]map[[2]string]bool)
+	if r.expansions != nil {
+		sets = maps.Clone(r.expansions.sets)
+	}
+	members := make(map[[2]string]bool, len(codings))
+	for _, coding := range codings {
+		members[[2]string{coding.System, coding.Code}] = true
+		members[[2]string{"", coding.Code}] = true
+	}
+	sets[url] = members
+	r.expansions = &Expansions{sets: sets}
+}
+
+func (r *Registry) registerValueSet(url string, codings []Coding) {
 	m := make(map[string]Coding, len(codings))
 	for _, c := range codings {
 		m[c.Code] = c

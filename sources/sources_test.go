@@ -25,7 +25,7 @@ func (m *mockSQLExec) PingContext(context.Context) error { return nil }
 func (m *mockSQLExec) QueryRows(_ context.Context, query string, args ...any) ([]map[string]any, error) {
 	m.queries = append(m.queries, query)
 	m.args = append(m.args, args)
-	if strings.Contains(query, "information_schema.columns") {
+	if strings.Contains(query, "information_schema.columns") || strings.Contains(query, "all_tab_columns") {
 		return []map[string]any{
 			{"table_name": "patients", "column_name": "patient_id", "data_type": "varchar", "is_nullable": "NO"},
 			{"table_name": "patients", "column_name": "full_name", "data_type": "varchar", "is_nullable": "NO"},
@@ -95,13 +95,40 @@ func TestGenericConnector(t *testing.T) {
 	}
 }
 
+func TestInMemoryPageBoundariesAndOwnership(t *testing.T) {
+	ctx := context.Background()
+	row := map[string]any{"id": "1", "name": []any{"synthetic"}}
+	g := generic.NewConnector()
+	g.AddRecords("sample", row)
+	m := nosql.NewMemoryDocumentStore()
+	m.Insert("sample", row)
+	row["name"].([]any)[0] = "changed"
+	for _, c := range []sources.Connector{g, nosql.NewConnector("", m)} {
+		if _, err := c.FetchRecords(ctx, "sample", sources.QueryOptions{Offset: -1}); err == nil {
+			t.Fatalf("%s accepted negative offset", c.Name())
+		}
+		if _, err := c.FetchRecords(ctx, "sample", sources.QueryOptions{Offset: 1, Limit: int(^uint(0) >> 1)}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := c.FetchRecords(ctx, "sample", sources.QueryOptions{Limit: 1})
+		if err != nil || len(rows) != 1 || rows[0]["name"].([]any)[0] != "synthetic" {
+			t.Fatalf("invalid page: %v %v", rows, err)
+		}
+		rows[0]["name"].([]any)[0] = "returned"
+		rows, err = c.FetchRecords(ctx, "sample", sources.QueryOptions{Limit: 1})
+		if err != nil || rows[0]["name"].([]any)[0] != "synthetic" {
+			t.Fatal("store shares returned records")
+		}
+	}
+}
+
 func TestSQLConnectorDialectsStreamingAndSafety(t *testing.T) {
 	ctx := context.Background()
 
 	dialects := []struct {
-		dialect     sqlconn.Dialect
-		wantQuote   string
-		wantPlace   string
+		dialect   sqlconn.Dialect
+		wantQuote string
+		wantPlace string
 	}{
 		{sqlconn.DialectPostgres, `"patients"`, "$1"},
 		{sqlconn.DialectMySQL, "`patients`", "?"},
@@ -259,5 +286,53 @@ func TestRealSQLiteEndToEnd(t *testing.T) {
 	events, err := conn.TrackChanges(ctx, "patients", "2026-11-23T08:30:00Z")
 	if err != nil || len(events) != 1 || events[0].RecordID != "2" {
 		t.Fatalf("unexpected SQLite TrackChanges: %+v err=%v", events, err)
+	}
+}
+
+func TestSQLiteSelectedSchema(t *testing.T) {
+	db, err := stdsql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1) // Attached databases belong to the connection.
+	_, err = db.Exec(`
+		ATTACH DATABASE ':memory:' AS "clinic-west";
+		CREATE TABLE main.patients (id TEXT, updated_at TEXT);
+		CREATE TABLE main.unrelated (id TEXT);
+		CREATE TABLE "clinic-west".patients (id TEXT, updated_at TEXT, clinic_field TEXT);
+		INSERT INTO main.patients VALUES ('main', '2026-01-01');
+		INSERT INTO "clinic-west".patients VALUES ('clinic', '2026-01-01', 'sample');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	conn := sqlconn.NewFromStdDB(sqlconn.DialectSQLite, "clinic-west", db)
+	schema, err := conn.DiscoverSchema(ctx)
+	if err != nil || len(schema) != 1 || schema[0].Name != "patients" || len(schema[0].Columns) != 3 {
+		t.Fatalf("selected database schema = %+v, err = %v", schema, err)
+	}
+	rows, err := conn.FetchRecords(ctx, "patients", sources.QueryOptions{})
+	if err != nil || len(rows) != 1 || rows[0]["id"] != "clinic" {
+		t.Fatalf("selected database rows = %+v, err = %v", rows, err)
+	}
+	events, err := conn.TrackChanges(ctx, "patients", "")
+	if err != nil || len(events) != 1 || events[0].RecordID != "clinic" {
+		t.Fatalf("selected database changes = %+v, err = %v", events, err)
+	}
+}
+
+func TestDiscoveryScopesToConnectionSchema(t *testing.T) {
+	for dialect, scope := range map[sqlconn.Dialect]string{
+		sqlconn.DialectMySQL:     "table_schema = DATABASE()",
+		sqlconn.DialectSQLServer: "table_schema = SCHEMA_NAME()",
+		sqlconn.DialectOracle:    "owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')",
+	} {
+		exec := &mockSQLExec{}
+		conn := sqlconn.NewConnector(dialect, "", exec)
+		schema, err := conn.DiscoverSchema(context.Background())
+		if err != nil || len(schema) != 1 || len(exec.queries) != 1 || !strings.Contains(exec.queries[0], scope) {
+			t.Errorf("schema discovery in %s: schema=%v query=%v err=%v", dialect, schema, exec.queries, err)
+		}
 	}
 }

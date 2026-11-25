@@ -19,7 +19,7 @@
         "identifier": [
           {
             "system": "https://fhir.dha.go.ke/fhir/identifier/shanumber",
-            "value": "P10023"
+            "value": "SHA-900123"
           }
         ],
         "name": [

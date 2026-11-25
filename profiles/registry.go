@@ -1,9 +1,10 @@
 package profiles
 
 import (
+	"errors"
 	"fmt"
- "maps"
- "slices"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -38,22 +39,22 @@ const (
 
 // GuideDescriptor captures metadata, publication status, and package coordinates for a DHA IG.
 type GuideDescriptor struct {
-	ID                GuideID           `json:"id"`
-	PackageName       string            `json:"package_name"`
-	Aliases           []string          `json:"aliases"`
-	Title             string            `json:"title"`
-	Version           string            `json:"version"`
-	FHIRVersion       string            `json:"fhir_version"`
-	Status            PublicationStatus `json:"status"`
-	BuildMaturity     BuildMaturity     `json:"build_maturity"`
-	NotForPublication bool              `json:"not_for_publication"`
-	ManifestURLField  string            `json:"manifest_url_field"`
-	CanonicalURL      string            `json:"canonical_url"`
-	DownloadURL       string            `json:"download_url"`
-	SHA256            string            `json:"sha256"`
-	Dependencies      map[string]string `json:"dependencies"`
-	Jurisdiction      string            `json:"jurisdiction"`
-	ExpectedMismatches int              `json:"expected_upstream_mismatches"`
+	ID                 GuideID           `json:"id"`
+	PackageName        string            `json:"package_name"`
+	Aliases            []string          `json:"aliases"`
+	Title              string            `json:"title"`
+	Version            string            `json:"version"`
+	FHIRVersion        string            `json:"fhir_version"`
+	Status             PublicationStatus `json:"status"`
+	BuildMaturity      BuildMaturity     `json:"build_maturity"`
+	NotForPublication  bool              `json:"not_for_publication"`
+	ManifestURLField   string            `json:"manifest_url_field"`
+	CanonicalURL       string            `json:"canonical_url"`
+	DownloadURL        string            `json:"download_url"`
+	SHA256             string            `json:"sha256"`
+	Dependencies       map[string]string `json:"dependencies"`
+	Jurisdiction       string            `json:"jurisdiction"`
+	ExpectedMismatches int               `json:"expected_upstream_mismatches"`
 }
 
 // SliceDefinition describes a named FHIR slice such as Patient.identifier:shaNumber.
@@ -68,17 +69,17 @@ type SliceDefinition struct {
 
 // ElementConstraint captures cardinality, types, bindings, and slices for a FHIR element path.
 type ElementConstraint struct {
-	Path            string                     `json:"path"`
-	Min             int                        `json:"min"`
-	Max             string                     `json:"max"`
-	Types           []string                   `json:"types,omitempty"`
-	MustSupport     bool                       `json:"must_support,omitempty"`
-	BindingValueSet string                     `json:"binding_value_set,omitempty"`
-	BindingStrength string                     `json:"binding_strength,omitempty"`
-	FixedURI        string                     `json:"fixed_uri,omitempty"`
-	DeclaredCanonical string `json:"declared_canonical,omitempty"`
-	FixedCode       string                     `json:"fixed_code,omitempty"`
-	Slices          map[string]SliceDefinition `json:"slices,omitempty"`
+	Path              string                     `json:"path"`
+	Min               int                        `json:"min"`
+	Max               string                     `json:"max"`
+	Types             []string                   `json:"types,omitempty"`
+	MustSupport       bool                       `json:"must_support,omitempty"`
+	BindingValueSet   string                     `json:"binding_value_set,omitempty"`
+	BindingStrength   string                     `json:"binding_strength,omitempty"`
+	FixedURI          string                     `json:"fixed_uri,omitempty"`
+	DeclaredCanonical string                     `json:"declared_canonical,omitempty"`
+	FixedCode         string                     `json:"fixed_code,omitempty"`
+	Slices            map[string]SliceDefinition `json:"slices,omitempty"`
 }
 
 // ProfileDefinition describes a FHIR R4 StructureDefinition from a Kenya DHA guide.
@@ -109,12 +110,20 @@ type UpstreamIssue struct {
 	Message                 string  `json:"message"`
 }
 
+type canonicalKey struct {
+	guide GuideID
+	url   string
+}
+
+// ErrAmbiguousProfile means the guide has several profiles for this resource type.
+var ErrAmbiguousProfile = errors.New("multiple profiles apply; specify a profile ID or canonical URL")
+
 // Registry stores all loaded DHA Implementation Guides and their StructureDefinitions.
 type Registry struct {
 	mu       sync.RWMutex
 	guides   map[GuideID]*GuideDescriptor
 	aliases  map[string]GuideID
-	profiles map[string]*ProfileDefinition // key: canonicalURL
+	profiles map[canonicalKey]*ProfileDefinition
 	byGuide  map[GuideID]map[string]*ProfileDefinition
 	archives map[GuideID]*Archive
 	issues   map[GuideID][]UpstreamIssue
@@ -129,7 +138,9 @@ func NewRegistry() *Registry {
 	r.profiles = maps.Clone(base.profiles)
 	r.issues = maps.Clone(base.issues)
 	r.archives = maps.Clone(base.archives)
-	for id, definitions := range base.byGuide { r.byGuide[id] = maps.Clone(definitions) }
+	for id, definitions := range base.byGuide {
+		r.byGuide[id] = maps.Clone(definitions)
+	}
 	return r
 }
 
@@ -138,7 +149,7 @@ func emptyRegistry() *Registry {
 		archives: make(map[GuideID]*Archive),
 		guides:   make(map[GuideID]*GuideDescriptor),
 		aliases:  make(map[string]GuideID),
-		profiles: make(map[string]*ProfileDefinition),
+		profiles: make(map[canonicalKey]*ProfileDefinition),
 		byGuide:  make(map[GuideID]map[string]*ProfileDefinition),
 		issues:   make(map[GuideID][]UpstreamIssue),
 	}
@@ -152,6 +163,13 @@ func (r *Registry) RegisterGuide(g *GuideDescriptor) {
 }
 
 func (r *Registry) registerGuide(g *GuideDescriptor) {
+	if r.guides[g.ID] != nil {
+		for alias, id := range r.aliases {
+			if id == g.ID {
+				delete(r.aliases, alias)
+			}
+		}
+	}
 	r.guides[g.ID] = cloneGuide(g)
 	r.aliases[strings.ToLower(string(g.ID))] = g.ID
 	if g.PackageName != "" {
@@ -176,8 +194,12 @@ func (r *Registry) registerProfile(p *ProfileDefinition) {
 	if _, ok := r.byGuide[p.Guide]; !ok {
 		r.byGuide[p.Guide] = make(map[string]*ProfileDefinition)
 	}
-	r.profiles[p.CanonicalURL] = p
-	r.byGuide[p.Guide][strings.ToLower(p.ID)] = p
+	key := strings.ToLower(p.ID)
+	if old := r.byGuide[p.Guide][key]; old != nil {
+		delete(r.profiles, canonicalKey{p.Guide, old.CanonicalURL})
+	}
+	r.profiles[canonicalKey{p.Guide, p.CanonicalURL}] = p
+	r.byGuide[p.Guide][key] = p
 }
 
 // RecordIssues stores upstream audit findings for a guide.
@@ -201,6 +223,14 @@ func (r *Registry) IssuesForGuide(guide GuideID) []UpstreamIssue {
 func (r *Registry) ResolveGuide(nameOrAlias string) (*GuideDescriptor, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	g, err := r.resolveGuide(nameOrAlias)
+	if err != nil {
+		return nil, err
+	}
+	return cloneGuide(g), nil
+}
+
+func (r *Registry) resolveGuide(nameOrAlias string) (*GuideDescriptor, error) {
 	gid, ok := r.aliases[strings.ToLower(strings.TrimSpace(nameOrAlias))]
 	if !ok {
 		return nil, fmt.Errorf("unknown Kenya DHA implementation guide %q", nameOrAlias)
@@ -209,7 +239,7 @@ func (r *Registry) ResolveGuide(nameOrAlias string) (*GuideDescriptor, error) {
 	if !ok {
 		return nil, fmt.Errorf("guide %q is not loaded", gid)
 	}
-	return cloneGuide(g), nil
+	return g, nil
 }
 
 // ListGuides returns all registered DHA Implementation Guides in canonical module order.
@@ -256,56 +286,79 @@ func (r *Registry) ListProfiles(guide GuideID) []*ProfileDefinition {
 
 // ResolveProfile resolves a profile by ID, canonical URL, or FHIR resourceType within a guide and optional version.
 func (r *Registry) ResolveProfile(guide GuideID, version string, profileOrResource string) (*ProfileDefinition, *GuideDescriptor, error) {
-	g, err := r.ResolveGuide(string(guide))
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	g, err := r.resolveGuide(string(guide))
 	if err != nil {
 		return nil, nil, err
 	}
-	if version != "" && g.Version != "" && version != g.Version {
-		return nil, g, fmt.Errorf("guide %q requested version %q, but loaded version is %q", g.ID, version, g.Version)
+	p, err := r.resolveProfile(g, version, profileOrResource)
+	if err != nil {
+		return nil, cloneGuide(g), err
 	}
+	return cloneProfile(p), cloneGuide(g), nil
+}
 
+// ProfileIdentity identifies a published StructureDefinition without copying its element tree.
+type ProfileIdentity struct{ ID, CanonicalURL, Version, ResourceType string }
+
+// ValidationTarget selects metadata, archive and profile from the same installed revision.
+// An empty hint selects the guide and archive for base Bundle validation.
+func (r *Registry) ValidationTarget(guide GuideID, version, hint string) (*GuideDescriptor, *Archive, ProfileIdentity, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	var profile ProfileIdentity
+	g, err := r.resolveGuide(string(guide))
+	if err != nil {
+		return nil, nil, profile, err
+	}
+	desc := cloneGuide(g)
+	if version != "" && version != g.Version {
+		return desc, nil, profile, fmt.Errorf("guide %q has version %q, requested %q", g.ID, g.Version, version)
+	}
+	if hint != "" {
+		p, err := r.resolveProfile(g, version, hint)
+		if err != nil {
+			return desc, nil, profile, err
+		}
+		profile = ProfileIdentity{p.ID, p.CanonicalURL, p.Version, p.ResourceType}
+	}
+	return desc, r.archives[g.ID], profile, nil
+}
 
-	key := strings.TrimSpace(profileOrResource)
+// The caller holds the registry's read lock.
+func (r *Registry) resolveProfile(g *GuideDescriptor, version, hint string) (*ProfileDefinition, error) {
+	if version != "" && version != g.Version {
+		return nil, fmt.Errorf("guide %q has version %q, requested %q", g.ID, g.Version, version)
+	}
+	key := strings.TrimSpace(hint)
 	if key == "" {
-		return nil, g, fmt.Errorf("profile or resource type is required for guide %q", g.ID)
+		return nil, fmt.Errorf("profile or resource type is required for guide %q", g.ID)
 	}
-	// 1. Exact canonical URL match
-	if canonical, canonicalVersion, ok := strings.Cut(key, "|"); ok {
-		if canonicalVersion != g.Version { return nil, g, fmt.Errorf("profile version %q is not loaded for %s", canonicalVersion, g.ID) }
-		key = canonical
-	}
-	if p, ok := r.profiles[key]; ok {
-		if p.Guide == g.ID || guide == "" {
-			return cloneProfile(p), g, nil
+	canonical, requestedVersion, versioned := strings.Cut(key, "|")
+	if p := r.profiles[canonicalKey{g.ID, canonical}]; p != nil {
+		if versioned && requestedVersion != p.Version {
+			return nil, fmt.Errorf("profile %q has version %q", canonical, p.Version)
 		}
+		return p, nil
 	}
-	// 2. Profile ID match in guide
-	if p, ok := r.byGuide[g.ID][strings.ToLower(key)]; ok {
-		return cloneProfile(p), g, nil
+	if p := r.byGuide[g.ID][strings.ToLower(key)]; p != nil {
+		return p, nil
 	}
-	// 3. Fallback: match by FHIR resourceType when unique or canonical default exists
-	var matches []*ProfileDefinition
+	var found *ProfileDefinition
 	for _, p := range r.byGuide[g.ID] {
-		if strings.EqualFold(p.ResourceType, key) && p.Kind == "resource" {
-			matches = append(matches, p)
+		if p.Kind != "resource" || !strings.EqualFold(p.ResourceType, key) {
+			continue
 		}
-	}
-	if len(matches) == 1 {
-		return cloneProfile(matches[0]), g, nil
-	}
-	if len(matches) > 1 {
-		// Prefer shortest/base profile ID such as "kenya-core-patient", "ke-eclaims-claim", etc.
-		best := matches[0]
-		for _, m := range matches[1:] {
-			if len(m.ID) < len(best.ID) || (len(m.ID) == len(best.ID) && m.ID < best.ID) {
-				best = m
-			}
+		if found != nil {
+			return nil, fmt.Errorf("%s %s: %w", g.ID, key, ErrAmbiguousProfile)
 		}
-		return cloneProfile(best), g, nil
+		found = p
 	}
-	return nil, g, fmt.Errorf("profile %q not found in guide %q (v%s)", profileOrResource, g.ID, g.Version)
+	if found != nil {
+		return found, nil
+	}
+	return nil, fmt.Errorf("profile %q not found in guide %q (v%s)", hint, g.ID, g.Version)
 }
 
 func cloneGuide(g *GuideDescriptor) *GuideDescriptor {
@@ -325,12 +378,17 @@ func cloneProfile(p *ProfileDefinition) *ProfileDefinition {
 	}
 	c.Extensions = maps.Clone(p.Extensions)
 	c.Slices = maps.Clone(p.Slices)
-	for path, v := range c.Slices { c.Slices[path] = maps.Clone(v) }
+	for path, v := range c.Slices {
+		c.Slices[path] = maps.Clone(v)
+	}
 	return &c
 }
 
 // Archive contains the immutable package used to build a guide's catalog.
-type Archive struct { data []byte; embedded bool }
+type Archive struct {
+	data     []byte
+	embedded bool
+}
 
 // Embedded reports whether the archive was shipped with the SDK.
 func (a *Archive) Embedded() bool { return a.embedded }

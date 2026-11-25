@@ -19,21 +19,21 @@ import (
 
 // PackageLoadResult summarizes the outcome of loading and auditing a DHA FHIR NPM package.
 type PackageLoadResult struct {
-	Descriptor      *GuideDescriptor     `json:"descriptor"`
-	LoadedProfiles  int                  `json:"loaded_profiles"`
-	ResourceCount   int                  `json:"resource_count"`
-	UpstreamIssues  []UpstreamIssue      `json:"upstream_issues"`
-	VerifiedSHA256  string               `json:"verified_sha256"`
-	ChecksumMatched bool                 `json:"checksum_matched"`
+	Descriptor      *GuideDescriptor `json:"descriptor"`
+	LoadedProfiles  int              `json:"loaded_profiles"`
+	ResourceCount   int              `json:"resource_count"`
+	UpstreamIssues  []UpstreamIssue  `json:"upstream_issues"`
+	VerifiedSHA256  string           `json:"verified_sha256"`
+	ChecksumMatched bool             `json:"checksum_matched"`
 }
 
 // ProfileChange describes a structural change between two versions of a FHIR profile.
 type ProfileChange struct {
-	Path        string `json:"path"`
-	ChangeType  string `json:"change_type"` // ADDED_MANDATORY, REMOVED_ELEMENT, BINDING_CHANGED, CARDINALITY_TIGHTENED
-	OldDetail   string `json:"old_detail,omitempty"`
-	NewDetail   string `json:"new_detail,omitempty"`
-	Breaking    bool   `json:"breaking"`
+	Path       string `json:"path"`
+	ChangeType string `json:"change_type"` // ADDED_MANDATORY, REMOVED_ELEMENT, BINDING_CHANGED, CARDINALITY_TIGHTENED
+	OldDetail  string `json:"old_detail,omitempty"`
+	NewDetail  string `json:"new_detail,omitempty"`
+	Breaking   bool   `json:"breaking"`
 }
 
 // PackageManager downloads, verifies, parses, and audits official DHA FHIR NPM packages (.tgz).
@@ -95,17 +95,17 @@ type rawStructureDefinition struct {
 }
 
 type rawElement struct {
-	Path        string `json:"path"`
-	SliceName   string `json:"sliceName"`
-	Min         *int   `json:"min"`
-	Max         string `json:"max"`
-	MustSupport bool   `json:"mustSupport"`
-	FixedCanonical string `json:"fixedCanonical"`
- PatternCanonical string `json:"patternCanonical"`
-	PatternURI  string `json:"patternUri"`
-	FixedURI    string `json:"fixedUri"`
-	FixedCode   string `json:"fixedCode"`
-	Type        []struct {
+	Path             string `json:"path"`
+	SliceName        string `json:"sliceName"`
+	Min              *int   `json:"min"`
+	Max              string `json:"max"`
+	MustSupport      bool   `json:"mustSupport"`
+	FixedCanonical   string `json:"fixedCanonical"`
+	PatternCanonical string `json:"patternCanonical"`
+	PatternURI       string `json:"patternUri"`
+	FixedURI         string `json:"fixedUri"`
+	FixedCode        string `json:"fixedCode"`
+	Type             []struct {
 		Code    string   `json:"code"`
 		Profile []string `json:"profile"`
 	} `json:"type"`
@@ -136,37 +136,51 @@ func (pm *PackageManager) FetchOfficialPackage(ctx context.Context, guide GuideI
 		if file, openErr := os.Open(cachePath); openErr == nil {
 			result, err := pm.LoadFromTarGz(desc.ID, file, desc.SHA256)
 			file.Close()
-			if err == nil { return result, nil }
+			if err == nil {
+				return result, nil
+			}
 		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, desc.DownloadURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := pm.HTTPClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("failed fetching DHA package %s: %w", desc.DownloadURL, err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("unexpected HTTP status %d fetching %s", resp.StatusCode, desc.DownloadURL)
-		}
-		raw, err := readLimited(resp.Body, maxArchiveSize)
-		if err != nil {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
+	}
+	resp, err := pm.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed fetching DHA package %s: %w", desc.DownloadURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected HTTP status %d fetching %s", resp.StatusCode, desc.DownloadURL)
+	}
+	raw, err := readLimited(resp.Body, maxArchiveSize)
+	if err != nil {
+		return nil, err
+	}
 	result, err := pm.loadArchive(desc.ID, raw, desc.SHA256)
-	if err != nil || pm.CacheDir == "" { return result, err }
-	if err := os.MkdirAll(pm.CacheDir, 0o700); err != nil { return nil, err }
+	if err != nil || pm.CacheDir == "" {
+		return result, err
+	}
+	if err := os.MkdirAll(pm.CacheDir, 0o700); err != nil {
+		return nil, err
+	}
 	f, err := os.CreateTemp(pm.CacheDir, ".package-*.tgz")
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(raw)
 	closeErr := f.Close()
-	if err != nil { return nil, err }
-	if closeErr != nil { return nil, closeErr }
-	if err := os.Rename(f.Name(), cachePath); err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if err := os.Rename(f.Name(), cachePath); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -185,7 +199,9 @@ const maxExpandedSize = 96 << 20
 
 func readLimited(r io.Reader, n int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, n+1))
-	if int64(len(data)) > n { return nil, fmt.Errorf("FHIR package exceeds %d bytes", n) }
+	if int64(len(data)) > n {
+		return nil, fmt.Errorf("FHIR package exceeds %d bytes", n)
+	}
 	return data, err
 }
 
@@ -204,10 +220,12 @@ func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 
 	defer gz.Close()
 
 	files := make(map[string][]byte)
-	expanded := &io.LimitedReader{R: gz, N: maxExpandedSize+1}
+	expanded := &io.LimitedReader{R: gz, N: maxExpandedSize + 1}
 	tr := tar.NewReader(expanded)
 	for count := 0; ; count++ {
-		if count > 10000 { return nil, fmt.Errorf("too many FHIR package entries") }
+		if count > 10000 {
+			return nil, fmt.Errorf("too many FHIR package entries")
+		}
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
@@ -215,11 +233,17 @@ func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 
 		if err != nil {
 			return nil, fmt.Errorf("reading tar entry: %w", err)
 		}
-		if hdr.Size < 0 || hdr.Size > 8<<20 { return nil, fmt.Errorf("FHIR package entry too large") }
+		if hdr.Size < 0 || hdr.Size > 8<<20 {
+			return nil, fmt.Errorf("FHIR package entry too large")
+		}
 		if hdr.Typeflag == tar.TypeReg {
 			clean := strings.TrimPrefix(hdr.Name, "./")
-			if !strings.HasPrefix(clean, "package/") || !strings.HasSuffix(clean, ".json") { continue }
-			if _, duplicate := files[clean]; duplicate { return nil, fmt.Errorf("duplicate package entry %q", clean) }
+			if !strings.HasPrefix(clean, "package/") || !strings.HasSuffix(clean, ".json") {
+				continue
+			}
+			if _, duplicate := files[clean]; duplicate {
+				return nil, fmt.Errorf("duplicate package entry %q", clean)
+			}
 			content, err := io.ReadAll(tr)
 			if err != nil {
 				return nil, err
@@ -229,8 +253,12 @@ func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 
 	}
 
 	// Consume the gzip trailer and enforce the limit even on trailing members.
-	if _, err := io.Copy(io.Discard, expanded); err != nil { return nil, err }
-	if expanded.N == 0 { return nil, fmt.Errorf("expanded FHIR package exceeds size limit") }
+	if _, err := io.Copy(io.Discard, expanded); err != nil {
+		return nil, err
+	}
+	if expanded.N == 0 {
+		return nil, fmt.Errorf("expanded FHIR package exceeds size limit")
+	}
 	pkgBytes, ok := files["package/package.json"]
 	if !ok {
 		return nil, fmt.Errorf("missing package/package.json in archive")
@@ -266,9 +294,15 @@ func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 
 	}
 
 	var idx rawPackageIndex
-	if err := json.Unmarshal(files["package/.index.json"], &idx); err != nil { return nil, fmt.Errorf("invalid package index: %w", err) }
-	if manifest.Name == "" || manifest.Version == "" || manifest.Canonical == "" || len(idx.Files) == 0 { return nil, fmt.Errorf("incomplete FHIR package manifest or index") }
-	if len(manifest.FHIRVersions) > 0 && manifest.FHIRVersions[0] != "4.0.1" { return nil, fmt.Errorf("expected FHIR R4 4.0.1 package") }
+	if err := json.Unmarshal(files["package/.index.json"], &idx); err != nil {
+		return nil, fmt.Errorf("invalid package index: %w", err)
+	}
+	if manifest.Name == "" || manifest.Version == "" || manifest.Canonical == "" || len(idx.Files) == 0 {
+		return nil, fmt.Errorf("incomplete FHIR package manifest or index")
+	}
+	if len(manifest.FHIRVersions) > 0 && manifest.FHIRVersions[0] != "4.0.1" {
+		return nil, fmt.Errorf("expected FHIR R4 4.0.1 package")
+	}
 	var definitions []*ProfileDefinition
 	for _, entry := range idx.Files {
 		if entry.URL != "" && manifest.Canonical != "" && !strings.HasPrefix(entry.URL, manifest.Canonical) {
@@ -285,7 +319,9 @@ func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 
 		}
 
 		content, exists := files["package/"+entry.Filename]
-		if !exists { return nil, fmt.Errorf("missing indexed package file %q", entry.Filename) }
+		if !exists {
+			return nil, fmt.Errorf("missing indexed package file %q", entry.Filename)
+		}
 		if entry.ResourceType == "ImplementationGuide" {
 			var ig rawIG
 			if json.Unmarshal(content, &ig) == nil && ig.Status != "" {
@@ -337,10 +373,14 @@ func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 
 	}
 	reg := pm.Registry
 	reg.mu.Lock()
-	for _, old := range reg.byGuide[guide] { delete(reg.profiles, old.CanonicalURL) }
+	for _, old := range reg.byGuide[guide] {
+		delete(reg.profiles, canonicalKey{guide, old.CanonicalURL})
+	}
 	reg.byGuide[guide] = make(map[string]*ProfileDefinition, len(definitions))
 	reg.registerGuide(desc)
-	for _, p := range definitions { reg.registerProfile(p) }
+	for _, p := range definitions {
+		reg.registerProfile(p)
+	}
 	reg.issues[guide] = append([]UpstreamIssue(nil), issues...)
 	reg.archives[guide] = &Archive{data: raw}
 	reg.mu.Unlock()
@@ -366,6 +406,9 @@ func countMismatches(issues []UpstreamIssue) int {
 }
 
 func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefinition) *ProfileDefinition {
+	if sd.Version != "" {
+		version = sd.Version
+	}
 	elements := make(map[string]ElementConstraint)
 	slices := make(map[string]map[string]SliceDefinition)
 
@@ -384,9 +427,13 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 				minVal = *el.Min
 			}
 			var extensionURL string
-			for _, t := range el.Type { if t.Code == "Extension" && len(t.Profile) > 0 { extensionURL = t.Profile[0] } }
+			for _, t := range el.Type {
+				if t.Code == "Extension" && len(t.Profile) > 0 {
+					extensionURL = t.Profile[0]
+				}
+			}
 			slices[el.Path][el.SliceName] = SliceDefinition{
-				ExtensionURL: extensionURL,
+				ExtensionURL:      extensionURL,
 				Name:              el.SliceName,
 				DiscriminatorPath: "system",
 				Min:               minVal,
@@ -409,7 +456,9 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 			continue
 		}
 
-		if currentSliceName != "" && strings.HasPrefix(el.Path, currentSlicePath+".") { continue }
+		if currentSliceName != "" && strings.HasPrefix(el.Path, currentSlicePath+".") {
+			continue
+		}
 		if !strings.HasPrefix(el.Path, currentSlicePath+".") {
 			currentSlicePath = ""
 			currentSliceName = ""
@@ -418,7 +467,9 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 		c := elements[el.Path]
 		c.Path = el.Path
 		c.DeclaredCanonical = el.FixedCanonical
-		if c.DeclaredCanonical == "" { c.DeclaredCanonical = el.PatternCanonical }
+		if c.DeclaredCanonical == "" {
+			c.DeclaredCanonical = el.PatternCanonical
+		}
 		if el.Min != nil {
 			c.Min = *el.Min
 		}
@@ -453,10 +504,12 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 
 	extensions := make(map[string]string)
 	for name, slice := range slices[sd.Type+".extension"] {
-		if slice.ExtensionURL != "" { extensions[name] = slice.ExtensionURL }
+		if slice.ExtensionURL != "" {
+			extensions[name] = slice.ExtensionURL
+		}
 	}
 	return &ProfileDefinition{
-		Extensions: extensions,
+		Extensions:     extensions,
 		ID:             sd.ID,
 		Guide:          guide,
 		Version:        version,

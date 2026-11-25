@@ -7,6 +7,8 @@ id_field: patient_id
 preserve_unmapped: true
 fields:
   patient_id:
+    target: id
+  sha_number:
     target: identifier[shaNumber].value
   national_id:
     target: identifier[nationalId].value

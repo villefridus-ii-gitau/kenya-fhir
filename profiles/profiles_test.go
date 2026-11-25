@@ -66,7 +66,21 @@ func TestRegistryHasAllSixGuides(t *testing.T) {
 		GuideNCCP:    {"ke.fhir.nccp", "1.0.0", StatusActive, "nccp-oncology"},
 	}
 
+	counts := map[GuideID]int{GuideCore: 32, GuideEClaims: 22, GuideKPS: 19, GuideERx: 9, GuideEMS: 21, GuideNCCP: 36}
 	for _, g := range guides {
+		var count int
+		for _, profile := range reg.ListProfiles(g.ID) {
+			if profile.Kind == "resource" {
+				count++
+			}
+		}
+		if count != counts[g.ID] {
+			t.Errorf("%s has %d resource profiles, want %d", g.ID, count, counts[g.ID])
+		}
+		hash := sha256.Sum256(reg.Archive(g.ID).Bytes())
+		if hex.EncodeToString(hash[:]) != g.SHA256 {
+			t.Errorf("%s archive digest differs from descriptor", g.ID)
+		}
 		exp, ok := expected[g.ID]
 		if !ok {
 			t.Fatalf("unexpected guide ID %q", g.ID)

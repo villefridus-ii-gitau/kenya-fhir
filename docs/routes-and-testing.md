@@ -45,9 +45,9 @@ If a client mistypes a route (for example `POST /v1/core/patints`), the server r
 ./bin/kenya-fhir routes --pack all
 
 # Serve with predefined routes automatically mounted
-./bin/kenya-fhir serve --addr :8080 --mappings ./examples/mappings --routes all
+./bin/kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings --routes all
 
-# Or import dynamically over HTTP
+# Dynamic HTTP import requires starting the server with --allow-config-writes
 curl -X POST http://localhost:8080/v1/routes/import \
   -H 'Content-Type: application/json' \
   -d '{"pack":"all"}'
@@ -64,6 +64,10 @@ curl -X POST http://localhost:8080/v1/routes/import \
 
 `verify` connects to **PostgreSQL**, **MySQL/MariaDB**, **SQLite**, or a **CSV/JSON** file, performs a schema pre-flight check against your mapping's source columns, calls the HTTP routes, checks assertions (`status_code`, `fhir_valid`, `resource_type`, `profile_url`, `required_paths`, `equals` with `{{column}}` templates, `contains`, `expected_error_codes`, and `round_trip`), and reports exact error diagnostics.
 
+HTTP clients can run `/v1/verify/run` with inline records and imported route IDs, up to 200 records per suite. To allow verification against an attached connector, the host sets `MountOptions.AllowSourceVerification` and declares the table on the imported route. Database connection strings, file sources and arbitrary paths are CLI inputs.
+
+By default the CLI runs verification in process. When using `--base-url` with a remote server, use HTTPS and set `KENYA_FHIR_API_TOKEN` if the server requires a bearer token. The Go runner accepts the same credential through `verify.Options.BearerToken` and accepts a private CA through `HTTPClient.Transport`. The verifier permits plain HTTP on loopback and returns redirects to the caller. SQL reads and change tracking use the schema selected with `--db-schema`.
+
 ### Quick Verification Against a Database Table or CSV
 
 ```bash
@@ -79,7 +83,7 @@ curl -X POST http://localhost:8080/v1/routes/import \
 ./bin/kenya-fhir verify \
   --route core.patient.to_fhir \
   --db-dialect postgres \
-  --db-dsn "postgres://user:pass@localhost:5432/hospital?sslmode=disable" \
+  --db-dsn "postgres://user:pass@localhost:5432/hospital?sslmode=verify-full" \
   --db-schema public \
   --table patients \
   --round-trip

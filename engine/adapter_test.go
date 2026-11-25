@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/gofhir/validator/v2/pkg/logger"
 
 	"github.com/kenya-fhir/kenya-fhir/exchange"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
@@ -111,7 +114,7 @@ fields:
 	entries := bundle["entry"].([]any)
 	encRes := entries[1].(map[string]any)["resource"].(map[string]any)
 	subjRef := encRes["subject"].(map[string]any)["reference"].(string)
-	if subjRef != entries[0].(map[string]any)["fullUrl"] || !strings.HasPrefix(subjRef,"urn:uuid:") {
+	if subjRef != entries[0].(map[string]any)["fullUrl"] || !strings.HasPrefix(subjRef, "urn:uuid:") {
 		t.Fatalf("expected resolved urn:uuid reference, got %q", subjRef)
 	}
 
@@ -119,6 +122,31 @@ fields:
 	exResp, err := adapter.ExchangeBundle(context.Background(), bundle)
 	if err != nil || exResp.StatusCode != 200 {
 		t.Fatalf("ExchangeBundle failed: err=%v resp=%+v", err, exResp)
+	}
+}
+
+func BenchmarkKenyaEClaimsTransform(b *testing.B) {
+	logger.Default().SetLevel(logger.LevelNone)
+	adapter, err := NewAdapter(Config{Guide: profiles.GuideEClaims, MappingsDir: "../examples/mappings", StrictValidation: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	raw, err := os.ReadFile("../examples/data/eclaims_claim.json")
+	if err != nil {
+		b.Fatal(err)
+	}
+	var record map[string]any
+	if err = json.Unmarshal(raw, &record); err != nil {
+		b.Fatal(err)
+	}
+	if _, err = adapter.ToFHIR("eclaims_claim", record); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := adapter.ToFHIR("eclaims_claim", record); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -154,11 +182,18 @@ fields:
 		t.Fatalf("expected real validation error message, got: %v", err)
 	}
 
-	// FromFHIR supports []byte, string, and map[string]any; rejects unsupported types
-	if _, err := adapter.FromFHIR("minimal_patient", `{"resourceType":"Patient","identifier":[{"value":"P1"}]}`); err != nil {
+	raw, err := os.ReadFile("../examples/data/valid_patient_fhir.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.FromFHIR("minimal_patient", map[string]any{"resourceType": "Patient"}); err == nil {
+		t.Error("strict reverse mapping accepted an incomplete Patient")
+	}
+	// Valid FHIR can be supplied as bytes or text.
+	if _, err := adapter.FromFHIR("minimal_patient", string(raw)); err != nil {
 		t.Fatalf("FromFHIR string failed: %v", err)
 	}
-	if _, err := adapter.FromFHIR("minimal_patient", []byte(`{"resourceType":"Patient","identifier":[{"value":"P1"}]}`)); err != nil {
+	if _, err := adapter.FromFHIR("minimal_patient", raw); err != nil {
 		t.Fatalf("FromFHIR bytes failed: %v", err)
 	}
 	if _, err := adapter.FromFHIR("minimal_patient", 12345); err == nil {

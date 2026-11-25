@@ -1,8 +1,8 @@
 package profiles
 
 import (
- "embed"
- "sync"
+	"embed"
+	"sync"
 )
 
 //go:embed packages/*.tgz
@@ -10,13 +10,13 @@ var packageFiles embed.FS
 
 // EmbeddedPackage returns an independent copy of a published DHA archive.
 func EmbeddedPackage(guide GuideID) ([]byte, error) {
- return packageFiles.ReadFile("packages/"+string(guide)+".tgz")
+	return packageFiles.ReadFile("packages/" + string(guide) + ".tgz")
 }
 
 // loadEmbedded populates the Registry with verified metadata and core profile definitions
 // inspected from the six official Digital Health Agency (DHA) Kenya FHIR R4 packages.
 var publishedRegistry = sync.OnceValue(func() *Registry {
- r := emptyRegistry()
+	r := emptyRegistry()
 	guides := []*GuideDescriptor{
 		{
 			ID:                GuideCore,
@@ -170,10 +170,14 @@ var publishedRegistry = sync.OnceValue(func() *Registry {
 
 	for _, g := range guides {
 		raw, err := EmbeddedPackage(g.ID)
-		if err != nil { panic(err) }
+		if err != nil {
+			panic(err)
+		}
 		// These files are build inputs. Refuse to use a damaged embedded package.
-		pm := &PackageManager{Registry:r}
-		if _, err = pm.loadArchive(g.ID, raw, g.SHA256); err != nil { panic(err) }
+		pm := &PackageManager{Registry: r}
+		if _, err = pm.loadArchive(g.ID, raw, g.SHA256); err != nil {
+			panic(err)
+		}
 		r.archives[g.ID].embedded = true
 	}
 	return r

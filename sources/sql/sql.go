@@ -43,26 +43,34 @@ func (d *DBExecutor) PingContext(ctx context.Context) error {
 }
 
 func (d *DBExecutor) QueryRows(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
+	var result []map[string]any
+	err := d.readRows(ctx, query, args, func(row map[string]any) error {
+		result = append(result, row)
+		return nil
+	})
+	return result, err
+}
+
+func (d *DBExecutor) readRows(ctx context.Context, query string, args []any, emit func(map[string]any) error) error {
 	rows, err := d.DB.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	var result []map[string]any
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
 	for rows.Next() {
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
 		if err := rows.Scan(ptrs...); err != nil {
-			return nil, err
+			return err
 		}
 		row := make(map[string]any, len(cols))
 		for i, col := range cols {
@@ -72,9 +80,11 @@ func (d *DBExecutor) QueryRows(ctx context.Context, query string, args ...any) (
 				row[col] = vals[i]
 			}
 		}
-		result = append(result, row)
+		if err := emit(row); err != nil {
+			return err
+		}
 	}
-	return result, rows.Err()
+	return rows.Err()
 }
 
 func (d *DBExecutor) Close() error {
@@ -155,12 +165,33 @@ func validateIdent(id string) error {
 func (c *Connector) quoteIdent(id string) string {
 	switch c.dialect {
 	case DialectMySQL:
-		return "`" + id + "`"
+		return "`" + strings.ReplaceAll(id, "`", "``") + "`"
 	case DialectSQLServer:
-		return "[" + id + "]"
+		return "[" + strings.ReplaceAll(id, "]", "]]") + "]"
 	default:
-		return `"` + id + `"`
+		return `"` + strings.ReplaceAll(id, `"`, `""`) + `"`
 	}
+}
+
+func (c *Connector) schemaPrefix() (string, error) {
+	if c.schemaName == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(c.schemaName, 0) {
+		return "", fmt.Errorf("SQL schema name contains a null byte")
+	}
+	return c.quoteIdent(c.schemaName) + ".", nil
+}
+
+func (c *Connector) qualifiedTable(table string) (string, error) {
+	if err := validateIdent(table); err != nil {
+		return "", err
+	}
+	prefix, err := c.schemaPrefix()
+	if err != nil {
+		return "", err
+	}
+	return prefix + c.quoteIdent(table), nil
 }
 
 func (c *Connector) placeholder(idx int) string {
@@ -180,13 +211,24 @@ func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, 
 	if c.dialect == DialectSQLite {
 		return c.discoverSQLiteSchema(ctx)
 	}
-	query := "SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns"
+	scope := c.placeholder(1)
 	var args []any
-	if c.schemaName != "" {
-		query += " WHERE table_schema = " + c.placeholder(1)
-		args = append(args, c.schemaName)
+	switch {
+	case c.schemaName != "":
+		args = []any{c.schemaName}
+	case c.dialect == DialectMySQL:
+		scope = "DATABASE()"
+	case c.dialect == DialectSQLServer:
+		scope = "SCHEMA_NAME()"
+	case c.dialect == DialectOracle:
+		scope = "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
+	default:
+		return nil, fmt.Errorf("no schema configured for dialect %q", c.dialect)
 	}
-	query += " ORDER BY table_name, ordinal_position"
+	query := "SELECT table_name AS table_name, column_name AS column_name, data_type AS data_type, is_nullable AS is_nullable FROM information_schema.columns WHERE table_schema = " + scope + " ORDER BY table_name, ordinal_position"
+	if c.dialect == DialectOracle {
+		query = `SELECT table_name AS "table_name", column_name AS "column_name", data_type AS "data_type", nullable AS "is_nullable" FROM all_tab_columns WHERE owner = ` + scope + " ORDER BY table_name, column_id"
+	}
 
 	rows, err := c.exec.QueryRows(ctx, query, args...)
 	if err != nil {
@@ -198,7 +240,8 @@ func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, 
 		tbl := fmt.Sprint(r["table_name"])
 		col := fmt.Sprint(r["column_name"])
 		dt := fmt.Sprint(r["data_type"])
-		nullable := strings.EqualFold(fmt.Sprint(r["is_nullable"]), "YES")
+		nullFlag := fmt.Sprint(r["is_nullable"])
+		nullable := strings.EqualFold(nullFlag, "YES") || nullFlag == "Y"
 		byTable[tbl] = append(byTable[tbl], sources.ColumnSchema{
 			Name:     col,
 			DataType: dt,
@@ -215,7 +258,11 @@ func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, 
 }
 
 func (c *Connector) discoverSQLiteSchema(ctx context.Context) ([]sources.TableSchema, error) {
-	tblRows, err := c.exec.QueryRows(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+	prefix, err := c.schemaPrefix()
+	if err != nil {
+		return nil, err
+	}
+	tblRows, err := c.exec.QueryRows(ctx, "SELECT name FROM "+prefix+"sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
 	if err != nil {
 		return nil, fmt.Errorf("discovering SQLite tables: %w", err)
 	}
@@ -225,7 +272,7 @@ func (c *Connector) discoverSQLiteSchema(ctx context.Context) ([]sources.TableSc
 		if err := validateIdent(tbl); err != nil {
 			return nil, err
 		}
-		pragmaRows, err := c.exec.QueryRows(ctx, fmt.Sprintf("PRAGMA table_info(%s)", c.quoteIdent(tbl)))
+		pragmaRows, err := c.exec.QueryRows(ctx, fmt.Sprintf("PRAGMA %stable_info(%s)", prefix, c.quoteIdent(tbl)))
 		if err != nil {
 			return nil, fmt.Errorf("inspecting SQLite table %q: %w", tbl, err)
 		}
@@ -246,12 +293,24 @@ func (c *Connector) discoverSQLiteSchema(ctx context.Context) ([]sources.TableSc
 }
 
 func (c *Connector) FetchRecords(ctx context.Context, table string, opts sources.QueryOptions) ([]map[string]any, error) {
-	if err := validateIdent(table); err != nil {
+	query, args, err := c.recordsQuery(table, opts)
+	if err != nil {
 		return nil, err
+	}
+	return c.exec.QueryRows(ctx, query, args...)
+}
+
+func (c *Connector) recordsQuery(table string, opts sources.QueryOptions) (string, []any, error) {
+	if opts.Limit < 0 || opts.Offset < 0 {
+		return "", nil, fmt.Errorf("limit and offset must be nonnegative")
+	}
+	qualified, err := c.qualifiedTable(table)
+	if err != nil {
+		return "", nil, err
 	}
 	var sb strings.Builder
 	sb.WriteString("SELECT * FROM ")
-	sb.WriteString(c.quoteIdent(table))
+	sb.WriteString(qualified)
 
 	var args []any
 	argIdx := 1
@@ -259,7 +318,7 @@ func (c *Connector) FetchRecords(ctx context.Context, table string, opts sources
 		keys := make([]string, 0, len(opts.Filters))
 		for k := range opts.Filters {
 			if err := validateIdent(k); err != nil {
-				return nil, err
+				return "", nil, err
 			}
 			keys = append(keys, k)
 		}
@@ -276,19 +335,38 @@ func (c *Connector) FetchRecords(ctx context.Context, table string, opts sources
 
 	if opts.OrderBy != "" {
 		if err := validateIdent(opts.OrderBy); err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		sb.WriteString(" ORDER BY ")
 		sb.WriteString(c.quoteIdent(opts.OrderBy))
 	}
-	if opts.Limit > 0 {
-		sb.WriteString(fmt.Sprintf(" LIMIT %d", opts.Limit))
+	switch c.dialect {
+	case DialectSQLServer, DialectOracle:
+		if opts.Offset > 0 || opts.Limit > 0 {
+			if opts.OrderBy == "" && c.dialect == DialectSQLServer {
+				sb.WriteString(" ORDER BY (SELECT NULL)")
+			}
+			fmt.Fprintf(&sb, " OFFSET %d ROWS", opts.Offset)
+			if opts.Limit > 0 {
+				fmt.Fprintf(&sb, " FETCH NEXT %d ROWS ONLY", opts.Limit)
+			}
+		}
+	default:
+		if opts.Limit > 0 {
+			fmt.Fprintf(&sb, " LIMIT %d", opts.Limit)
+		} else if opts.Offset > 0 {
+			switch c.dialect {
+			case DialectSQLite:
+				sb.WriteString(" LIMIT -1")
+			case DialectMySQL:
+				sb.WriteString(" LIMIT 18446744073709551615")
+			}
+		}
+		if opts.Offset > 0 {
+			fmt.Fprintf(&sb, " OFFSET %d", opts.Offset)
+		}
 	}
-	if opts.Offset > 0 {
-		sb.WriteString(fmt.Sprintf(" OFFSET %d", opts.Offset))
-	}
-
-	return c.exec.QueryRows(ctx, sb.String(), args...)
+	return sb.String(), args, nil
 }
 
 func (c *Connector) StreamRecords(ctx context.Context, table string, opts sources.QueryOptions) (<-chan map[string]any, <-chan error) {
@@ -297,6 +375,29 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 	go func() {
 		defer close(out)
 		defer close(errs)
+		if opts.Limit < 0 || opts.Offset < 0 {
+			errs <- fmt.Errorf("limit and offset must be nonnegative")
+			return
+		}
+		if db, ok := c.exec.(*DBExecutor); ok {
+			// A single cursor keeps one snapshot and avoids rescanning earlier pages.
+			opts.Limit = 0
+			query, args, err := c.recordsQuery(table, opts)
+			if err == nil {
+				err = db.readRows(ctx, query, args, func(row map[string]any) error {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case out <- row:
+						return nil
+					}
+				})
+			}
+			if err != nil {
+				errs <- err
+			}
+			return
+		}
 		pageSize := opts.Limit
 		if pageSize <= 0 {
 			pageSize = 100
@@ -332,14 +433,15 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 }
 
 func (c *Connector) TrackChanges(ctx context.Context, table string, since string) ([]sources.ChangeEvent, error) {
-	if err := validateIdent(table); err != nil {
+	qualified, err := c.qualifiedTable(table)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateIdent(c.watermarkColumn); err != nil {
 		return nil, err
 	}
 	query := fmt.Sprintf("SELECT * FROM %s WHERE %s > %s ORDER BY %s ASC",
-		c.quoteIdent(table), c.quoteIdent(c.watermarkColumn), c.placeholder(1), c.quoteIdent(c.watermarkColumn))
+		qualified, c.quoteIdent(c.watermarkColumn), c.placeholder(1), c.quoteIdent(c.watermarkColumn))
 	rows, err := c.exec.QueryRows(ctx, query, since)
 	if err != nil {
 		return nil, err

@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
- "net/url"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,12 +29,13 @@ import (
 // Options configures a Runner. Provide either BaseURL (for an already running server)
 // or Handler (for ephemeral in-process HTTP testing).
 type Options struct {
-	BaseURL    string
-	Handler    http.Handler
-	Adapter    *engine.FHIRAdapter
-	Connector  sources.Connector
-	Routes     []routes.RouteSpec
-	HTTPClient *http.Client
+	BaseURL     string
+	BearerToken string
+	Handler     http.Handler
+	Adapter     *engine.FHIRAdapter
+	Connector   sources.Connector
+	Routes      []routes.RouteSpec
+	HTTPClient  *http.Client
 }
 
 // QuickOptions configures single-command verification via Runner.RunQuick.
@@ -52,9 +54,16 @@ type Runner struct {
 
 // NewRunner creates a Runner with the given Options.
 func NewRunner(opts Options) *Runner {
-	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: 15 * time.Second}
+	if opts.HTTPClient != nil {
+		client.Transport = opts.HTTPClient.Transport
+		client.Jar = opts.HTTPClient.Jar
+		if opts.HTTPClient.Timeout > 0 {
+			client.Timeout = opts.HTTPClient.Timeout
+		}
 	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	opts.HTTPClient = client
 	return &Runner{opts: opts}
 }
 
@@ -90,12 +99,22 @@ func (r *Runner) RunSuite(ctx context.Context, suite *VerifySuite) (*Verificatio
 		return nil, fmt.Errorf("verify suite is nil")
 	}
 
-	baseURL := strings.TrimRight(r.opts.BaseURL, "/")
-	if baseURL == "" {
+	baseURL := "http://localhost" // Handler requests are dispatched in process.
+	if r.opts.BaseURL == "" {
 		if r.opts.Handler == nil {
 			return nil, fmt.Errorf("verify Runner requires BaseURL or Handler")
 		}
-		baseURL = "http://localhost" // Handler requests are dispatched in process.
+	} else {
+		base, err := url.Parse(r.opts.BaseURL)
+		if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || strings.Contains(r.opts.BaseURL, "#") {
+			return nil, fmt.Errorf("invalid verification base URL")
+		}
+		ip, _ := netip.ParseAddr(base.Hostname())
+		local := ip.IsLoopback() || strings.EqualFold(base.Hostname(), "localhost")
+		if base.Scheme != "https" && !(base.Scheme == "http" && local) {
+			return nil, fmt.Errorf("remote verification requires HTTPS outside loopback")
+		}
+		baseURL = strings.TrimRight(r.opts.BaseURL, "/")
 	}
 
 	conn := r.opts.Connector
@@ -204,7 +223,7 @@ func (r *Runner) runCase(
 		return cr
 	}
 
-	if !strings.HasPrefix(path,"/") || strings.HasPrefix(path,"//") {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
 		cr.Error = "verification path must start with a single slash"
 		return cr
 	}
@@ -580,17 +599,24 @@ func (r *Runner) doJSONRequest(ctx context.Context, method, url string, payload 
 	var resp *http.Response
 	if r.opts.BaseURL == "" && r.opts.Handler != nil {
 		w := httptest.NewRecorder()
-		r.opts.Handler.ServeHTTP(w,req)
+		r.opts.Handler.ServeHTTP(w, req)
 		resp = w.Result()
 	} else {
+		if r.opts.BearerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+r.opts.BearerToken)
+		}
 		resp, err = r.opts.HTTPClient.Do(req)
-		if err != nil { return 0, nil, "", err }
+		if err != nil {
+			return 0, nil, "", err
+		}
 	}
 	defer resp.Body.Close()
 
 	const maxResponse = 4 << 20
-	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body,maxResponse+1))
-	if len(rawBytes) > maxResponse { return resp.StatusCode,nil,"",fmt.Errorf("verification response too large") }
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if len(rawBytes) > maxResponse {
+		return resp.StatusCode, nil, "", fmt.Errorf("verification response too large")
+	}
 	if err != nil {
 		return resp.StatusCode, nil, "", err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,40 @@ import (
 	_ "github.com/kenya-fhir/kenya-fhir/sources/sql/drivers"
 	"github.com/kenya-fhir/kenya-fhir/verify"
 )
+
+func TestVerifyRemoteTransport(t *testing.T) {
+	ctx := context.Background()
+	for _, base := range []string{"http://remote.invalid", "https://user@remote.invalid", "https://remote.invalid/?query=1", "https://remote.invalid/#fragment"} {
+		runner := verify.NewRunner(verify.Options{BaseURL: base})
+		if _, err := runner.RunSuite(ctx, &verify.VerifySuite{}); err == nil {
+			t.Errorf("accepted invalid remote verification URL %s", base)
+		}
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/accept":
+			w.WriteHeader(http.StatusOK)
+		case "/redirect":
+			http.Redirect(w, r, "/accept", http.StatusTemporaryRedirect)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	runner := verify.NewRunner(verify.Options{BaseURL: server.URL, BearerToken: "test-token", HTTPClient: server.Client()})
+	input := []map[string]any{{"id": "synthetic"}}
+	report, err := runner.RunSuite(ctx, &verify.VerifySuite{Cases: []verify.TestCase{
+		{Path: "/accept", Records: input, Expect: verify.Expectation{StatusCode: http.StatusOK}},
+		{Path: "/redirect", Records: input, Expect: verify.Expectation{StatusCode: http.StatusTemporaryRedirect}},
+	}})
+	if err != nil || !report.Passed || report.PassedRecords != 2 {
+		t.Fatalf("TLS verification and redirect policy: report=%+v err=%v", report, err)
+	}
+}
 
 func seedSQLiteTestDB(t *testing.T) string {
 	t.Helper()
@@ -27,15 +62,16 @@ func seedSQLiteTestDB(t *testing.T) string {
 	_, err = db.Exec(`
 		CREATE TABLE patients (
 			patient_id TEXT PRIMARY KEY,
+			sha_number TEXT,
 			full_name TEXT NOT NULL,
 			birth_date TEXT NOT NULL,
 			gender TEXT NOT NULL,
 			phone TEXT,
 			national_id TEXT
 		);
-		INSERT INTO patients (patient_id, full_name, birth_date, gender, phone, national_id) VALUES
-			('P10023', 'Jane Wanjiku', '1995-06-10', 'female', '0712345678', '32109876'),
-			('P10024', 'John Kamau', '1988-01-05', 'male', '0722111222', '28901234');
+		INSERT INTO patients (patient_id, sha_number, full_name, birth_date, gender, phone, national_id) VALUES
+			('P10023', 'SHA-900123', 'Jane Wanjiku', '1995-06-10', 'female', '0712345678', '32109876'),
+			('P10024', 'SHA-900124', 'John Kamau', '1988-01-05', 'male', '0722111222', '28901234');
 
 		CREATE TABLE bad_patients (
 			patient_id TEXT PRIMARY KEY,
@@ -114,9 +150,9 @@ func TestVerifyRunnerAgainstRealSQLiteAndPredefinedRoutes(t *testing.T) {
 					ProfileURL:    "https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-patient",
 					RequiredPaths: []string{"resource.id", "resource.name[0].family", "resource.name[0].given[0]"},
 					Equals: map[string]any{
-						"resource.id":                            "{{patient_id}}",
-						"resource.identifier[shaNumber].value": "{{patient_id}}",
-						"resource.gender":                        "{{gender}}",
+						"resource.id":                          "{{patient_id}}",
+						"resource.identifier[shaNumber].value": "{{sha_number}}",
+						"resource.gender":                      "{{gender}}",
 					},
 					RoundTrip:      true,
 					ReverseRouteID: "core.patient.from_fhir",
@@ -127,10 +163,10 @@ func TestVerifyRunnerAgainstRealSQLiteAndPredefinedRoutes(t *testing.T) {
 				RouteID: "kps.condition.to_fhir",
 				Table:   "conditions",
 				Expect: verify.Expectation{
-					StatusCode:   http.StatusOK,
-					FHIRValid:    &validFalse,
+					StatusCode:         http.StatusOK,
+					FHIRValid:          &validFalse,
 					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
-					ResourceType: "Condition",
+					ResourceType:       "Condition",
 					Equals: map[string]any{
 						"resource.id":                "{{condition_id}}",
 						"resource.subject.reference": "Patient/{{patient_id}}",

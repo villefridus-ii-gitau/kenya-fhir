@@ -23,6 +23,7 @@ func main() {
     }
     res, err := adapter.ToFHIR("patient_mapping", map[string]any{
         "patient_id": "P10023",
+        "sha_number": "SHA-900123",
         "full_name":  "Jane Wanjiku",
         "birth_date": "1995-06-10",
         "gender":     "female",
@@ -34,7 +35,9 @@ func main() {
 }
 ```
 
-See runnable Go examples in:
+Set `StrictValidation` on the adapter to reject invalid FHIR before returning either direction of a mapping. Set `PackageCache` to the prepared dependency directory. Hold the adapter for the lifetime of the service. [Dependency setup](schema-validation.md)
+
+Runnable Go examples include
 - [`examples/go/mode_a_transform/main.go`](../examples/go/mode_a_transform/main.go)
 - [`examples/go/schema_validation/main.go`](../examples/go/schema_validation/main.go)
 - [`examples/go/mode_b_managed/main.go`](../examples/go/mode_b_managed/main.go)
@@ -43,10 +46,9 @@ See runnable Go examples in:
 
 ## Python SDK (`sdk/python`)
 
-The Python SDK has zero mandatory third-party dependencies (it uses PyYAML if installed, otherwise its built-in YAML subset parser) and supports two modes:
+With local mappings, Python transforms application dictionaries in process. Validation and strict transformations use a persistent local `kenya-fhir validate-stream` subprocess. Build the CLI and place it on `PATH` or set `KENYA_FHIR_CLI` to its absolute path. The process inherits `KENYA_FHIR_PACKAGE_CACHE`. Reuse the adapter and call `close()` when its work is complete. Mapping files use PyYAML when available and the bundled YAML subset parser otherwise.
 
-1. **Standalone Mode A** (default): Transforms and validates directly in Python using local mapping specs.
-2. **Remote Engine Mode**: Pass `engine_url="http://localhost:8080"` to delegate `to_fhir`, `from_fhir`, and `validate` to a running `kenya-fhir serve` instance (giving Python apps access to the full Go validation engine, live `.tgz` package registry, and all profiles).
+With `engine_url`, the adapter delegates mapping and validation to the Go HTTP service. Set `api_token` for an authenticated service. Both Python and TypeScript require HTTPS outside loopback and refuse redirects.
 
 ```python
 from kenya_fhir import FHIRAdapter
@@ -55,11 +57,13 @@ from kenya_fhir import FHIRAdapter
 adapter = FHIRAdapter(guide="core", version="1.0.0", mappings="./examples/mappings", strict=True)
 fhir_res = adapter.to_fhir("patient_mapping", {
     "patient_id": "P10023",
+    "sha_number": "SHA-900123",
     "full_name": "Jane Wanjiku",
     "birth_date": "1995-06-10",
     "gender": "female",
 })
 back = adapter.from_fhir("patient_mapping", fhir_res)
+adapter.close()
 
 # Or Remote Engine Mode
 remote = FHIRAdapter(guide="core", engine_url="http://localhost:8080")
@@ -71,7 +75,7 @@ See [`examples/python/quickstart.py`](../examples/python/quickstart.py).
 
 ## TypeScript SDK (`sdk/typescript`)
 
-`KenyaFHIRClient` wraps the Go service's REST endpoints using standard `fetch`:
+`KenyaFHIRClient` uses the standard `fetch` API. Its optional second constructor argument is the bearer token.
 
 ```ts
 import { KenyaFHIRClient } from '../../sdk/typescript/index.ts';
@@ -80,6 +84,7 @@ const client = new KenyaFHIRClient('http://localhost:8080');
 const guides = await client.listGuides();
 const transformed = await client.toFHIR('patient_mapping', {
   patient_id: 'P10023',
+  sha_number: 'SHA-900123',
   full_name: 'Jane Wanjiku',
   birth_date: '1995-06-10',
   gender: 'female',

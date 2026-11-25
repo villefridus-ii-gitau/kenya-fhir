@@ -41,6 +41,7 @@ func seedFullScaleSQLiteDB(t *testing.T) string {
 		CREATE TABLE patients (
 			id TEXT NOT NULL,
 			patient_id TEXT PRIMARY KEY,
+			sha_number TEXT,
 			full_name TEXT NOT NULL,
 			birth_date TEXT NOT NULL,
 			gender TEXT NOT NULL,
@@ -112,7 +113,7 @@ func seedFullScaleSQLiteDB(t *testing.T) string {
 	phoneFormats := []string{"0712%06d", "0110%06d", "254722%06d", "+254733%06d"}
 
 	// 1. Seed 100 patients
-	pStmt, err := tx.Prepare(`INSERT INTO patients (id, patient_id, full_name, birth_date, gender, phone, national_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	pStmt, err := tx.Prepare(`INSERT INTO patients (id, patient_id, sha_number, full_name, birth_date, gender, phone, national_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func seedFullScaleSQLiteDB(t *testing.T) string {
 		phone := fmt.Sprintf(phoneFormats[(i-1)%len(phoneFormats)], i)
 		natID := fmt.Sprintf("%08d", 20000000+i)
 		updated := baseTime.Add(time.Duration(i) * time.Hour).Format(time.RFC3339)
-		if _, err := pStmt.Exec(pid, pid, name, dob, gender, phone, natID, updated); err != nil {
+		if _, err := pStmt.Exec(pid, pid, fmt.Sprintf("SHA-%06d", 900000+i), name, dob, gender, phone, natID, updated); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -258,11 +259,11 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 	for _, s := range schemas {
 		tableNames[s.Name] = s
 	}
-	if len(tableNames["patients"].Columns) != 8 {
-		t.Fatalf("expected 8 columns on patients, got %+v", tableNames["patients"].Columns)
+	if len(tableNames["patients"].Columns) != 9 {
+		t.Fatalf("expected 9 columns on patients, got %+v", tableNames["patients"].Columns)
 	}
 
-	// Multi-page streaming across all 100 patients (page size 15 -> 7 pages)
+	// Stream all 100 patients in order using a single database cursor
 	ch, errs := conn.StreamRecords(ctx, "patients", sources.QueryOptions{Limit: 15, OrderBy: "patient_id"})
 	seenPatients := make(map[string]bool)
 	for row := range ch {
@@ -328,10 +329,10 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 
 	mux := http.NewServeMux()
 	srv, err := api.Mount(mux, adapter, api.MountOptions{
-		Prefix:           "/api/fhir",
-		AllowSourceVerification:true,
-		PredefinedGuides: []string{"all"},
-		RoutesFile:       filepath.Join("..", "examples", "routes", "kenya_hospital_routes.yaml"),
+		Prefix:                  "/api/fhir",
+		AllowSourceVerification: true,
+		PredefinedGuides:        []string{"all"},
+		RoutesFile:              filepath.Join("..", "examples", "routes", "kenya_hospital_routes.yaml"),
 	})
 	if err != nil {
 		t.Fatalf("api.Mount failed: %v", err)
@@ -370,6 +371,12 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 		t.Fatalf("expected 405 on GET /v1/core/patients, got %d", methodResp.StatusCode)
 	}
 
+	// Exercise the same startup path used by a service with --warm-guides all.
+	for _, guide := range adapter.Profiles().ListGuides() {
+		if err := adapter.Validator().PrepareGuide(ctx, guide.ID, guide.Version); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The five domain tables contain sparse records. Their mapped fields must round-trip,
 	// and missing clinical facts must fail the published profile.
 	validTrue := true
@@ -396,8 +403,8 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 					ProfileURL:    "https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-patient",
 					RequiredPaths: []string{"resource.id", "resource.name[0].family", "resource.name[0].given[0]", "resource.birthDate"},
 					Equals: map[string]any{
-						"resource.id":                            "{{patient_id}}",
-						"resource.identifier[shaNumber].value": "{{patient_id}}",
+						"resource.id":                          "{{patient_id}}",
+						"resource.identifier[shaNumber].value": "{{sha_number}}",
 					},
 					RoundTrip:      true,
 					ReverseRouteID: "core.patient.from_fhir",
@@ -409,11 +416,11 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				Table:   "claims",
 				OrderBy: "claim_id",
 				Expect: verify.Expectation{
-					StatusCode:   http.StatusOK,
-					FHIRValid:    &validFalse,
+					StatusCode:         http.StatusOK,
+					FHIRValid:          &validFalse,
 					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
-					ResourceType: "Claim",
-					ProfileURL:   "https://fhir.dha.go.ke/claims/StructureDefinition/ke-eclaims-claim",
+					ResourceType:       "Claim",
+					ProfileURL:         "https://fhir.dha.go.ke/claims/StructureDefinition/ke-eclaims-claim",
 					Equals: map[string]any{
 						"resource.id":                "{{claim_id}}",
 						"resource.patient.reference": "Patient/{{patient_id}}",
@@ -427,11 +434,11 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				Table:   "conditions",
 				OrderBy: "condition_id",
 				Expect: verify.Expectation{
-					StatusCode:   http.StatusOK,
-					FHIRValid:    &validFalse,
+					StatusCode:         http.StatusOK,
+					FHIRValid:          &validFalse,
 					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
-					ResourceType: "Condition",
-					ProfileURL:   "https://fhir.dha.go.ke/kps/StructureDefinition/ke-kps-condition",
+					ResourceType:       "Condition",
+					ProfileURL:         "https://fhir.dha.go.ke/kps/StructureDefinition/ke-kps-condition",
 					Equals: map[string]any{
 						"resource.id":                "{{condition_id}}",
 						"resource.subject.reference": "Patient/{{patient_id}}",
@@ -445,11 +452,11 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				Table:   "prescriptions",
 				OrderBy: "rx_id",
 				Expect: verify.Expectation{
-					StatusCode:   http.StatusOK,
-					FHIRValid:    &validFalse,
+					StatusCode:         http.StatusOK,
+					FHIRValid:          &validFalse,
 					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
-					ResourceType: "MedicationRequest",
-					ProfileURL:   "https://fhir.dha.go.ke/erx/StructureDefinition/ke-medication-request",
+					ResourceType:       "MedicationRequest",
+					ProfileURL:         "https://fhir.dha.go.ke/erx/StructureDefinition/ke-medication-request",
 					Equals: map[string]any{
 						"resource.id":                "{{rx_id}}",
 						"resource.subject.reference": "Patient/{{patient_id}}",
@@ -463,11 +470,11 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				Table:   "incidents",
 				OrderBy: "incident_id",
 				Expect: verify.Expectation{
-					StatusCode:   http.StatusOK,
-					FHIRValid:    &validFalse,
+					StatusCode:         http.StatusOK,
+					FHIRValid:          &validFalse,
 					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
-					ResourceType: "Encounter",
-					ProfileURL:   "https://fhir.dha.go.ke/ems/StructureDefinition/em-incident-encounter",
+					ResourceType:       "Encounter",
+					ProfileURL:         "https://fhir.dha.go.ke/ems/StructureDefinition/em-incident-encounter",
 					Equals: map[string]any{
 						"resource.id":                "{{incident_id}}",
 						"resource.subject.reference": "Patient/{{patient_id}}",
@@ -481,11 +488,11 @@ func TestFullScaleSQLiteAllGuidesAndSubsystems(t *testing.T) {
 				Table:   "oncology_claims",
 				OrderBy: "claim_id",
 				Expect: verify.Expectation{
-					StatusCode:   http.StatusOK,
-					FHIRValid:    &validFalse,
+					StatusCode:         http.StatusOK,
+					FHIRValid:          &validFalse,
 					ExpectedErrorCodes: []string{"REQUIRED_FIELD_MISSING"},
-					ResourceType: "Claim",
-					ProfileURL:   "https://fhir.dha.go.ke/nccp/StructureDefinition/nccp-oncology-claim",
+					ResourceType:       "Claim",
+					ProfileURL:         "https://fhir.dha.go.ke/nccp/StructureDefinition/nccp-oncology-claim",
 					Equals: map[string]any{
 						"resource.id":                "{{claim_id}}",
 						"resource.patient.reference": "Patient/{{patient_id}}",

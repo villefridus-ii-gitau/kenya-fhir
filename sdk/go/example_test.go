@@ -24,6 +24,8 @@ profile: kenya-core-patient
 id_field: patient_id
 fields:
   patient_id:
+    target: id
+  sha_number:
     target: identifier[shaNumber].value
   full_name:
     targets:
@@ -45,6 +47,7 @@ fields:
 
 	res, err := adapter.ToFHIR("patient_mapping", map[string]any{
 		"patient_id": "P10023",
+		"sha_number": "SHA-900123",
 		"full_name":  "Jane Wanjiku",
 		"birth_date": "1995-06-10",
 		"gender":     "F",
@@ -74,6 +77,8 @@ profile: kenya-core-patient
 id_field: patient_id
 fields:
   patient_id:
+    target: id
+  sha_number:
     target: identifier[shaNumber].value
   full_name:
     targets:
@@ -114,7 +119,7 @@ fields:
 		UseUUIDs:    true,
 		ResolveRefs: true,
 	}, []kenyafhir.BundleItem{
-		{MappingName: "patient_mapping", Record: map[string]any{"patient_id": "P10023", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"}},
+		{MappingName: "patient_mapping", Record: map[string]any{"patient_id": "P10023", "sha_number": "SHA-900123", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"}},
 		{MappingName: "encounter_mapping", Record: map[string]any{"encounter_id": "ENC-1", "patient_id": "P10023"}},
 	})
 	if err != nil {

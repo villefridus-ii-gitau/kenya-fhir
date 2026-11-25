@@ -28,6 +28,7 @@ func main() {
 	// 1. Forward transformation: plain application record -> Kenya Core Patient JSON.
 	appPatient := map[string]any{
 		"patient_id":  "P10023",
+		"sha_number":  "SHA-900123",
 		"national_id": "32109876",
 		"phone":       "0712345678",
 		"full_name":   "Jane Wanjiku",
@@ -42,7 +43,10 @@ func main() {
 	fmt.Printf("1. Generated Kenya Core Patient (valid=%v):\n%s\n\n", res.Validation.Valid, string(res.JSON))
 
 	// 2. Reverse transformation: incoming FHIR resource -> application object, preserving extra fields.
-	res.Resource["maritalStatus"] = map[string]any{"text": "Married"}
+	res.Resource["maritalStatus"] = map[string]any{
+		"coding": []any{map[string]any{"system": "http://terminology.hl7.org/CodeSystem/v3-MaritalStatus", "code": "M"}},
+		"text":   "Married",
+	}
 	roundTrip, err := adapter.FromFHIR("patient_mapping", res.Resource)
 	if err != nil {
 		log.Fatalf("FromFHIR failed: %v", err)

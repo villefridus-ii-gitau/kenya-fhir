@@ -1,6 +1,7 @@
 package mapping
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -40,7 +41,7 @@ func NewEngine(profReg *profiles.Registry, termReg *terminology.Registry) *Engin
 func (e *Engine) RegisterSpec(spec *MappingSpec) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.specs[spec.Name] = spec
+	e.specs[spec.Name] = cloneSpec(spec)
 }
 
 // GetSpec retrieves a registered MappingSpec by name.
@@ -48,7 +49,10 @@ func (e *Engine) GetSpec(name string) (*MappingSpec, bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	s, ok := e.specs[name]
-	return s, ok
+	if !ok {
+		return nil, false
+	}
+	return cloneSpec(s), true
 }
 
 // ListSpecs returns all registered MappingSpecs.
@@ -57,7 +61,7 @@ func (e *Engine) ListSpecs() []*MappingSpec {
 	defer e.mu.RUnlock()
 	out := make([]*MappingSpec, 0, len(e.specs))
 	for _, s := range e.specs {
-		out = append(out, s)
+		out = append(out, cloneSpec(s))
 	}
 	return out
 }
@@ -81,11 +85,11 @@ func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]a
 		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
 	}
 
-	return e.Transform(spec,source)
+	return e.Transform(spec, source)
 }
 
 // Transform applies a particular mapping so callers can validate against that same revision.
-func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string]any,error) {
+func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string]any, error) {
 	profileTarget := spec.Profile
 	if profileTarget == "" {
 		profileTarget = spec.Resource
@@ -93,7 +97,7 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 	prof, _, err := e.profiles.ResolveProfile(spec.Guide, spec.Version, profileTarget)
 	if err != nil {
 		// Allow pure base resource fallback if guide has no specific profile registered for this resource
-		if spec.Profile != "" || spec.Resource == "" {
+		if spec.Profile != "" || spec.Resource == "" || errors.Is(err, profiles.ErrAmbiguousProfile) {
 			return nil, err
 		}
 	}
@@ -107,7 +111,9 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 	}
 	if prof != nil && prof.CanonicalURL != "" {
 		canonical := prof.CanonicalURL
-		if el := prof.Elements[resType+".meta.profile"]; el.DeclaredCanonical != "" { canonical = el.DeclaredCanonical }
+		if el := prof.Elements[resType+".meta.profile"]; el.DeclaredCanonical != "" {
+			canonical = el.DeclaredCanonical
+		}
 		out["meta"] = map[string]any{
 			"profile": []any{canonical},
 		}
@@ -177,7 +183,11 @@ func (e *Engine) FromFHIR(mappingName string, fhirResource map[string]any) (map[
 	if !ok {
 		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
 	}
+	return e.ReverseTransform(spec, fhirResource)
+}
 
+// ReverseTransform applies the same mapping revision used for inbound validation.
+func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any) (map[string]any, error) {
 	profileTarget := spec.Profile
 	if profileTarget == "" {
 		profileTarget = spec.Resource
@@ -503,9 +513,13 @@ type pathSegment struct {
 }
 
 func parsePath(path string) ([]pathSegment, error) {
-	if len(path)>1024 { return nil, fmt.Errorf("mapping path exceeds 1024 bytes") }
+	if len(path) > 1024 {
+		return nil, fmt.Errorf("mapping path exceeds 1024 bytes")
+	}
 	parts := strings.Split(path, ".")
-	if len(parts)>64 { return nil, fmt.Errorf("mapping path exceeds 64 segments") }
+	if len(parts) > 64 {
+		return nil, fmt.Errorf("mapping path exceeds 64 segments")
+	}
 	segs := make([]pathSegment, 0, len(parts))
 	for _, part := range parts {
 		if part == "" {
@@ -523,10 +537,14 @@ func parsePath(path string) ([]pathSegment, error) {
 		name := part[:lb]
 		inner := part[lb+1 : rb]
 		if idx, err := strconv.Atoi(inner); err == nil {
-			if idx < 0 || idx > 1023 { return nil, fmt.Errorf("array index outside 0..1023 in %q",path) }
+			if idx < 0 || idx > 1023 {
+				return nil, fmt.Errorf("array index outside 0..1023 in %q", path)
+			}
 			segs = append(segs, pathSegment{name: name, hasIndex: true, index: idx})
 		} else {
-			if !sliceNamePattern.MatchString(inner) { return nil, fmt.Errorf("invalid slice name in %q",path) }
+			if !sliceNamePattern.MatchString(inner) {
+				return nil, fmt.Errorf("invalid slice name in %q", path)
+			}
 			segs = append(segs, pathSegment{name: name, sliceName: inner})
 		}
 	}
@@ -722,13 +740,46 @@ func resolveSliceDiscriminator(prof *profiles.ProfileDefinition, resType, fieldN
 
 var sliceNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
+func cloneSpec(s *MappingSpec) *MappingSpec {
+	c := *s
+	if s.Defaults != nil {
+		c.Defaults = cloneValue(s.Defaults).(map[string]any)
+	}
+	c.Fields = make(map[string]FieldMapping, len(s.Fields))
+	for key, field := range s.Fields {
+		field.Default = cloneValue(field.Default)
+		field.Targets = append([]TargetRule(nil), field.Targets...)
+		for i := range field.Targets {
+			field.Targets[i].Default = cloneValue(field.Targets[i].Default)
+		}
+		c.Fields[key] = field
+	}
+	return &c
+}
+
 func cloneValue(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
-		m := make(map[string]any,len(x)); for k, value := range x { m[k] = cloneValue(value) }; return m
+		m := make(map[string]any, len(x))
+		for k, value := range x {
+			m[k] = cloneValue(value)
+		}
+		return m
 	case []any:
-		a := make([]any,len(x)); for i, value := range x { a[i] = cloneValue(value) }; return a
-	case []string: return append([]string(nil),x...)
-	default: return v
+		a := make([]any, len(x))
+		for i, value := range x {
+			a[i] = cloneValue(value)
+		}
+		return a
+	case []string:
+		return append([]string(nil), x...)
+	case []map[string]any:
+		a := make([]map[string]any, len(x))
+		for i, m := range x {
+			a[i] = cloneValue(m).(map[string]any)
+		}
+		return a
+	default:
+		return v
 	}
 }

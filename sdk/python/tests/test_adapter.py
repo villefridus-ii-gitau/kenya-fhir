@@ -25,6 +25,7 @@ class TestPythonFHIRAdapter(unittest.TestCase):
 
         patient = {
             "patient_id": "P10023",
+            "sha_number": "SHA-900123",
             "phone": "0712345678",
             "full_name": "Jane Wanjiku",
             "birth_date": "1995-06-10",
@@ -44,6 +45,7 @@ class TestPythonFHIRAdapter(unittest.TestCase):
 
         back = adapter.from_fhir("patient_mapping", fhir_res)
         self.assertEqual(back["patient_id"], "P10023")
+        self.assertEqual(back["sha_number"], "SHA-900123")
         self.assertEqual(back["full_name"], "Jane Wanjiku")
         self.assertEqual(back["birth_date"], "1995-06-10")
         self.assertEqual(back["gender"], "female")
@@ -81,6 +83,7 @@ class TestPythonFHIRAdapter(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.to_fhir("patient_illustrate", {
                 "patient_id": "P10023",
+                "sha_number": "SHA-900123",
                 "full_name": "Jane Wanjiku",
                 "birth_date": "1995-06-10",
                 "gender": "female",
@@ -171,6 +174,7 @@ class TestPythonFHIRAdapter(unittest.TestCase):
 
         resp = adapter.call_route("core.patient.to_fhir", {
             "patient_id": "P10023",
+            "sha_number": "SHA-900123",
             "full_name": "Jane Wanjiku",
             "birth_date": "1995-06-10",
             "gender": "female",
@@ -183,7 +187,7 @@ class TestPythonFHIRAdapter(unittest.TestCase):
             "cases": [{
                 "name": "valid patient",
                 "route_id": "core.patient.to_fhir",
-                "records": [{"patient_id": "P10023", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"}],
+                "records": [{"patient_id": "P10023", "sha_number": "SHA-900123", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"}],
                 "expect": {"fhir_valid": True, "resource_type": "Patient"},
             }],
         })

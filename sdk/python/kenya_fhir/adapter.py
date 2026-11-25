@@ -1,7 +1,7 @@
 """Python SDK for the Kenya DHA FHIR R4 Integration Engine.
 
 Supports both:
-1. Standalone Mode A transformation & validation in Python using YAML/JSON mapping specs.
+1. Local Python mapping with the native Kenya FHIR CLI for profile validation.
 2. Remote engine mode when ``engine_url`` points to a running ``kenya-fhir serve`` instance.
 """
 
@@ -149,8 +149,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _stop_validator(process):
-    process.terminate()
-    process.stdin.close()
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.stdin.close()
+    except BrokenPipeError:
+        pass
     process.stdout.close()
     try:
         process.wait(5)
@@ -178,6 +182,7 @@ class ValidationResult:
     status: str
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    dependency_mode: str = ""
 
 
 def _parse_simple_yaml(text: str) -> Dict[str, Any]:
@@ -448,6 +453,7 @@ class FHIRAdapter:
         >>> adapter = FHIRAdapter(guide="core", version="1.0.0", mappings="./examples/mappings")
         >>> fhir_patient = adapter.to_fhir("patient_mapping", {
         ...     "patient_id": "P10023",
+        ...     "sha_number": "SHA-900123",
         ...     "full_name": "Jane Wanjiku",
         ...     "birth_date": "1995-06-10",
         ...     "gender": "female",
@@ -458,7 +464,7 @@ class FHIRAdapter:
     def __init__(
         self,
         guide: str = "core",
-        version: str = "1.0.0",
+        version: Optional[str] = None,
         mappings: Optional[str] = None,
         strict: bool = False,
         engine_url: Optional[str] = None,
@@ -470,13 +476,13 @@ class FHIRAdapter:
             guide: One of ``core``, ``eclaims``, ``kps``, ``erx``, ``ems``, or ``nccp``.
             version: Target Implementation Guide version string.
             mappings: Optional directory containing ``.yaml``, ``.yml``, or ``.json`` mapping files.
-            strict: When ``True``, ``to_fhir`` raises ``ValueError`` if validation reports errors.
+            strict: Validate inbound and outbound resources before returning mapped data.
             engine_url: Optional base URL of a running ``kenya-fhir serve`` REST server.
         """
         if guide not in KENYA_GUIDE_METADATA:
             raise ValueError(f"Unsupported Kenya DHA guide: {guide!r}")
         self.guide = guide
-        self.version = version
+        self.version = version or KENYA_GUIDE_METADATA[guide]["version"]
         self.strict = strict
         self.engine_url = engine_url.rstrip("/") if engine_url else None
         if self.engine_url:
@@ -497,7 +503,7 @@ class FHIRAdapter:
         self._lock = threading.Lock()
         self.specs: Dict[str, Dict[str, Any]] = {}
         self.concept_maps: Dict[str, Dict[str, Dict[str, str]]] = {
-            k: dict(v) for k, v in DEFAULT_CONCEPT_MAPS.items()
+            k: copy.deepcopy(v) for k, v in DEFAULT_CONCEPT_MAPS.items()
         }
         if mappings and os.path.isdir(mappings):
             self.load_mappings(mappings)
@@ -514,7 +520,7 @@ class FHIRAdapter:
         """Register an in-memory mapping specification dictionary by its ``name``."""
         if "name" not in spec:
             raise ValueError("Mapping spec must include 'name'")
-        self.specs[spec["name"]] = spec
+        self.specs[spec["name"]] = copy.deepcopy(spec)
 
     def register_concept_map(self, name: str, entries: Dict[str, Dict[str, str]]) -> None:
         """Register an approved local-to-FHIR ConceptMap table.
@@ -523,7 +529,7 @@ class FHIRAdapter:
             name: ConceptMap identifier referenced by ``concept_map`` in mapping rules.
             entries: Mapping from local code string to ``{"system": ..., "code": ..., "display": ...}``.
         """
-        self.concept_maps[name] = dict(entries)
+        self.concept_maps[name] = copy.deepcopy(entries)
 
     def to_fhir(self, mapping_name: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """Transform an application dictionary into a Kenya-profiled FHIR R4 resource."""
@@ -532,7 +538,7 @@ class FHIRAdapter:
                 f"{self.engine_url}/v1/transform/to-fhir",
                 {"mapping": mapping_name, "record": data},
             )
-            if self.strict and not result.get("validation", {}).get("valid"):
+            if self.strict and result.get("validation", {}).get("valid") is not True:
                 raise ValueError("Resource failed Kenya FHIR profile validation")
             return result["resource"]
 
@@ -584,7 +590,7 @@ class FHIRAdapter:
                 out["id"] = re.sub(r"[^A-Za-z0-9\-\.]", "-", str(id_val))[:64]
 
         if self.strict:
-            vr = self.validate(out, profile_id, guide=guide)
+            vr = self.validate(out, profile_id, guide=guide, version=spec.get("version"))
             if not vr.valid:
                 raise ValueError(f"Kenya FHIR validation failed: {'; '.join(vr.errors)}")
         return out
@@ -594,13 +600,17 @@ class FHIRAdapter:
         if self.engine_url:
             return self._post_json(
                 f"{self.engine_url}/v1/transform/from-fhir",
-                {"mapping": mapping_name, "resource": resource},
+                {"mapping": mapping_name, "resource": resource, "strict": self.strict},
             )["data"]
 
         if mapping_name not in self.specs:
             raise KeyError(f"Mapping {mapping_name!r} is not registered")
 
         spec = self.specs[mapping_name]
+        if self.strict:
+            vr = self.validate(resource, spec.get("profile"), guide=spec.get("guide"), version=spec.get("version"))
+            if not vr.valid:
+                raise ValueError(f"Kenya FHIR validation failed: {vr.errors}")
         out: Dict[str, Any] = {}
         mapped_roots = {"resourceType", "meta"}
 
@@ -640,18 +650,20 @@ class FHIRAdapter:
         resource: Dict[str, Any],
         profile: Optional[str] = None,
         guide: Optional[str] = None,
+        version: Optional[str] = None,
     ) -> ValidationResult:
         """Validate a FHIR R4 resource or Bundle against the configured Kenya DHA guide."""
         target = guide or self.guide
         if target not in KENYA_GUIDE_METADATA:
             raise ValueError(f"Unknown guide {target!r}")
-        version = self.version if target == self.guide else KENYA_GUIDE_METADATA[target]["version"]
+        version = version or (self.version if target == self.guide else KENYA_GUIDE_METADATA[target]["version"])
         payload = {"guide": target, "version": version, "profile": profile or "", "resource": resource}
         raw = self._post_json(f"{self.engine_url}/v1/validate", payload) if self.engine_url else self._validate_local(payload)
         issues = raw.get("issues") or []
         return ValidationResult(
             valid=raw.get("valid") is True, guide=raw.get("guide", target),
             version=raw.get("guide_version", version), status=raw.get("guide_status", ""),
+            dependency_mode=raw.get("dependency_mode", ""),
             errors=[i["message"] for i in issues if i["severity"] in {"error", "fatal"}],
             warnings=[i["message"] for i in issues if i["severity"] in {"warning", "information"}],
         )
@@ -776,6 +788,8 @@ class FHIRAdapter:
         return self._request_json(url, None)
 
     def _request_json(self, url: str, data: Optional[bytes]) -> Dict[str, Any]:
+        if data is not None and len(data) > 4 << 20:
+            raise ValueError("Engine request exceeds 4 MiB")
         headers = {"Content-Type": "application/json"}
         if self._api_token:
             headers["Authorization"] = "Bearer " + self._api_token

@@ -13,9 +13,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
- "net/netip"
- "net/url"
- "regexp"
+	"net/netip"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -48,8 +48,8 @@ type Config struct {
 	InitialBackoff        time.Duration
 	RequestsPerSecond     float64
 	Timeout               time.Duration
-	Transport http.RoundTripper // Optional transport for private CAs or mutual TLS.
-	AuditCapacity int // Number of recent attempts retained. Defaults to 256.
+	Transport             http.RoundTripper // Optional transport for private CAs or mutual TLS.
+	AuditCapacity         int               // Number of recent attempts retained. Defaults to 256.
 }
 
 // AuditEntry captures a PHI-redacted audit record for every exchange attempt.
@@ -82,8 +82,8 @@ type Client struct {
 	mu         sync.Mutex
 	lastReqAt  time.Time
 	audits     []AuditEntry
-	nextAudit int
-	rateSlot chan struct{}
+	nextAudit  int
+	rateSlot   chan struct{}
 }
 
 // NewClient initializes an exchange Client with safe defaults.
@@ -100,15 +100,20 @@ func NewClient(cfg Config) *Client {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 15 * time.Second
 	}
-	if cfg.AuditCapacity <= 0 { cfg.AuditCapacity = 256 }
+	if cfg.AuditCapacity <= 0 {
+		cfg.AuditCapacity = 256
+	}
 	return &Client{
-		cfg: cfg, rateSlot:make(chan struct{},1),
+		cfg: cfg, rateSlot: make(chan struct{}, 1),
 		httpClient: &http.Client{
-			Timeout: cfg.Timeout, Transport:cfg.Transport,
-			CheckRedirect:func(*http.Request,[]*http.Request) error { return http.ErrUseLastResponse },
+			Timeout: cfg.Timeout, Transport: cfg.Transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
+
+// Stage returns the environment selected for this transport.
+func (c *Client) Stage() EnvironmentStage { return c.cfg.Stage }
 
 // AuditLog returns a copy of all recorded PHI-safe audit entries.
 func (c *Client) AuditLog() []AuditEntry {
@@ -116,13 +121,15 @@ func (c *Client) AuditLog() []AuditEntry {
 	defer c.mu.Unlock()
 	out := make([]AuditEntry, len(c.audits))
 	n := copy(out, c.audits[c.nextAudit:])
-	copy(out[n:],c.audits[:c.nextAudit])
+	copy(out[n:], c.audits[:c.nextAudit])
 	return out
 }
 
 // SubmitBundle posts a FHIR Bundle (e.g. transaction or eClaims submission) to the configured endpoint.
 func (c *Client) SubmitBundle(ctx context.Context, bundle map[string]any) (*ExchangeResponse, error) {
-	if bundle["resourceType"] != "Bundle" { return nil, fmt.Errorf("expected a Bundle") }
+	if bundle["resourceType"] != "Bundle" {
+		return nil, fmt.Errorf("expected a Bundle")
+	}
 	return c.postFHIR(ctx, "", bundle)
 }
 
@@ -141,14 +148,21 @@ func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]a
 	}
 	switch c.cfg.Stage {
 	case StageSandbox, StageIntegration, StageCertification, StageProduction:
-	default: return nil, fmt.Errorf("unknown exchange stage")
+	default:
+		return nil, fmt.Errorf("unknown exchange stage")
 	}
 	base, err := url.Parse(c.cfg.BaseURL)
-	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery { return nil, fmt.Errorf("invalid exchange base URL") }
+	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery {
+		return nil, fmt.Errorf("invalid exchange base URL")
+	}
 	ip, _ := netip.ParseAddr(base.Hostname())
-	local := ip.IsLoopback() || strings.EqualFold(base.Hostname(),"localhost")
-	if base.Scheme != "https" && !(base.Scheme == "http" && local && c.cfg.Stage == StageSandbox) { return nil, fmt.Errorf("exchange requires HTTPS outside a loopback sandbox") }
-	if c.cfg.MaxRetries > 10 { return nil, fmt.Errorf("MaxRetries exceeds 10") }
+	local := ip.IsLoopback() || strings.EqualFold(base.Hostname(), "localhost")
+	if base.Scheme != "https" && !(base.Scheme == "http" && local && c.cfg.Stage == StageSandbox) {
+		return nil, fmt.Errorf("exchange requires HTTPS outside a loopback sandbox")
+	}
+	if c.cfg.MaxRetries > 10 {
+		return nil, fmt.Errorf("MaxRetries exceeds 10")
+	}
 
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -196,7 +210,11 @@ retryLoop:
 			const maxResponseBytes = 4 << 20
 			respBody, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 			resp.Body.Close()
-			if err != nil || len(respBody) > maxResponseBytes { respBody=nil; lastErr=errors.New("incomplete or oversized exchange response"); break }
+			if err != nil || len(respBody) > maxResponseBytes {
+				respBody = nil
+				lastErr = errors.New("incomplete or oversized exchange response")
+				break
+			}
 
 			if respStatus >= 200 && respStatus < 300 {
 				lastErr = nil
@@ -232,13 +250,17 @@ retryLoop:
 	}
 	if lastErr != nil {
 		audit.Error = "exchange request failed"
-		if respStatus != 0 { audit.Error = fmt.Sprintf("exchange failed (HTTP %d)",respStatus) }
+		if respStatus != 0 {
+			audit.Error = fmt.Sprintf("exchange failed (HTTP %d)", respStatus)
+		}
 	}
 
 	c.mu.Lock()
-	if len(c.audits) < c.cfg.AuditCapacity { c.audits = append(c.audits, audit) } else {
+	if len(c.audits) < c.cfg.AuditCapacity {
+		c.audits = append(c.audits, audit)
+	} else {
 		c.audits[c.nextAudit] = audit
-		c.nextAudit = (c.nextAudit+1) % len(c.audits)
+		c.nextAudit = (c.nextAudit + 1) % len(c.audits)
 	}
 	c.mu.Unlock()
 
@@ -267,7 +289,10 @@ retryLoop:
 func RedactPHISummary(payload map[string]any) string {
 	// Do not serialize user-controlled FHIR content into logs.
 	rt, _ := payload["resourceType"].(string)
-	if rt == "Bundle" { entries, _ := payload["entry"].([]any); return fmt.Sprintf("Bundle (%d entries)", len(entries)) }
+	if rt == "Bundle" {
+		entries, _ := payload["entry"].([]any)
+		return fmt.Sprintf("Bundle (%d entries)", len(entries))
+	}
 	return auditResourceType(rt)
 }
 
@@ -275,22 +300,36 @@ var resourceTypeName = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,63}$`)
 
 func auditResourceType(rt string) string {
 	switch rt {
-	case "Patient", "Bundle", "Condition", "Claim", "Encounter", "Observation", "MedicationRequest", "Organization", "Practitioner", "ClaimResponse": return rt
-	default: return "Resource"
+	case "Patient", "Bundle", "Condition", "Claim", "Encounter", "Observation", "MedicationRequest", "Organization", "Practitioner", "ClaimResponse":
+		return rt
+	default:
+		return "Resource"
 	}
 }
 
 func (c *Client) waitRateLimit(ctx context.Context) error {
-	if c.cfg.RequestsPerSecond <= 0 { return ctx.Err() }
-	select { case c.rateSlot <- struct{}{}: case <-ctx.Done(): return ctx.Err() }
-	defer func(){ <-c.rateSlot }()
-	interval := time.Duration(float64(time.Second)/c.cfg.RequestsPerSecond)
+	if c.cfg.RequestsPerSecond <= 0 {
+		return ctx.Err()
+	}
+	select {
+	case c.rateSlot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-c.rateSlot }()
+	interval := time.Duration(float64(time.Second) / c.cfg.RequestsPerSecond)
 	if wait := time.Until(c.lastReqAt.Add(interval)); wait > 0 {
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
-		select { case <-timer.C: case <-ctx.Done(): return ctx.Err() }
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	if err := ctx.Err(); err != nil { return err }
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.lastReqAt = time.Now()
 	return nil
 }

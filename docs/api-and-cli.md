@@ -21,7 +21,7 @@ go build -o bin/kenya-fhir ./cli
 | `kenya-fhir from-fhir --guide <id> --mappings <dir> --mapping <name> --input <fhir.json>` | Reverse-map a FHIR R4 JSON resource back to application fields. |
 | `kenya-fhir validate --guide <id> [--version v] [--profile p] --input <fhir.json>` | Validate a FHIR resource or Bundle (exits `0` if valid, `2` if invalid). |
 | `kenya-fhir structuremap --mappings <dir> --mapping <name>` | Export a mapping spec as an HL7 FHIR R4 `StructureMap` JSON resource. |
-| `kenya-fhir serve [--addr :8080] [--mappings ./examples/mappings] [--guide core]` | Start the HTTP REST API and Studio UI. |
+| `kenya-fhir serve [--addr 127.0.0.1:8080] [--strict] [--mappings ./examples/mappings] [--guide core]` | Start the HTTP REST API and Studio UI. |
 
 ---
 
@@ -30,8 +30,14 @@ go build -o bin/kenya-fhir ./cli
 Start the server:
 
 ```bash
-./bin/kenya-fhir serve --addr :8080 --mappings ./examples/mappings
+./bin/kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings
 ```
+
+For a network listener, provide `--tls-cert`, `--tls-key`, and a secret through `KENYA_FHIR_API_TOKEN`. Clients send `Authorization: Bearer <token>`. The standalone token authorizes the entire API. For per-user permissions, mount the handler behind the application’s authorization middleware. Use `--strict` to reject invalid transformations and set `KENYA_FHIR_PACKAGE_CACHE` on the server to the prepared dependency directory.
+
+Use `--warm-guides core,eclaims` or `--warm-guides all` to load the selected guides before listening. Startup fails if the configured dependency cache is incomplete.
+
+The server accepts one JSON value per request with a 4 MiB body limit. It bounds concurrent requests and responds with HTTP 503 and `Retry-After` when busy. Go integrations can set `MountOptions.MaxConcurrentRequests` to match their CPU and memory budget. Patient responses carry `Cache-Control: no-store`.
 
 Open `http://localhost:8080/ui/` in a browser for the Studio UI, or call the JSON endpoints below:
 
@@ -47,6 +53,9 @@ curl -s "http://localhost:8080/v1/profiles?guide=eclaims"
 ```
 
 ### `GET /v1/mappings` and `POST /v1/mappings`
+
+Registration requires `serve --allow-config-writes` or `MountOptions.AllowConfigurationWrites`. Imported route configuration uses the same setting.
+
 ```bash
 curl -s http://localhost:8080/v1/mappings
 
@@ -63,6 +72,7 @@ curl -s -X POST http://localhost:8080/v1/transform/to-fhir \
     "mapping": "patient_mapping",
     "record": {
       "patient_id": "P10023",
+      "sha_number": "SHA-900123",
       "full_name": "Jane Wanjiku",
       "birth_date": "1995-06-10",
       "gender": "female"
@@ -93,7 +103,7 @@ curl -s -X POST http://localhost:8080/v1/bundle \
     "use_uuids": true,
     "resolve_refs": true,
     "items": [
-      {"MappingName":"patient_mapping","Record":{"patient_id":"P10023","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}}
+      {"MappingName":"patient_mapping","Record":{"patient_id":"P10023","sha_number":"SHA-900123","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}}
     ]
   }'
 ```

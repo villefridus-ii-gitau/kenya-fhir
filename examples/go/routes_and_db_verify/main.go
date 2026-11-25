@@ -38,16 +38,17 @@ func main() {
 		DROP TABLE IF EXISTS patients;
 		CREATE TABLE patients (
 			patient_id TEXT PRIMARY KEY,
+			sha_number TEXT,
 			full_name TEXT NOT NULL,
 			birth_date TEXT NOT NULL,
 			gender TEXT NOT NULL,
 			phone TEXT,
 			national_id TEXT
 		);
-		INSERT INTO patients (patient_id, full_name, birth_date, gender, phone, national_id) VALUES
-			('P10023', 'Jane Wanjiku', '1995-06-10', 'female', '0712345678', '32109876'),
-			('P10024', 'John Kamau', '1988-01-05', 'male', '0722111222', '28901234'),
-			('P10099', 'BadDateRow', '2026-02-30', 'X', '0700000000', '11111111');
+		INSERT INTO patients (patient_id, sha_number, full_name, birth_date, gender, phone, national_id) VALUES
+			('P10023', 'SHA-900123', 'Jane Wanjiku', '1995-06-10', 'female', '0712345678', '32109876'),
+			('P10024', 'SHA-900124', 'John Kamau', '1988-01-05', 'male', '0722111222', '28901234'),
+			('P10099', 'SHA-900199', 'BadDateRow', '2026-02-30', 'X', '0700000000', '11111111');
 	`)
 	if err != nil {
 		log.Fatal(err)
@@ -99,7 +100,7 @@ func main() {
 					FHIRValid:     &validTrue,
 					ResourceType:  "Patient",
 					RequiredPaths: []string{"resource.id", "resource.name[0].family"},
-					Equals:        map[string]any{"resource.identifier[shaNumber].value": "{{patient_id}}"},
+					Equals:        map[string]any{"resource.identifier[shaNumber].value": "{{sha_number}}"},
 					RoundTrip:     true,
 				},
 			},

@@ -3,6 +3,10 @@
     "sha256": "117a6137c7f08220a92aadaec23f10e603730fc13b583d46011a777a1f23e7ed",
     "dependencies": []
   },
+  "hl7.fhir.r4.core#4.0.1": {
+    "sha256": "ebd7731df7d36b5b7d39d5fb6c9d77b44bb7fe5742f1a2e87f164738c3289d44",
+    "dependencies": []
+  },
   "hl7.fhir.uv.extensions.r4#5.2.0": {
     "sha256": "b406e75575f05676559d0759770c5939d023ee72fb2ef38e0b3259328487720a",
     "dependencies": []
