@@ -16,9 +16,12 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
 )
 
 // EnvironmentStage tracks DHA / SHA onboarding & certification stage.
@@ -78,6 +81,7 @@ type ExchangeResponse struct {
 // Client handles authenticated, idempotent, rate-limited, retryable FHIR exchange with HIE/SHA endpoints.
 type Client struct {
 	cfg        Config
+	cfgErr     error // Configuration mistakes are reported on first use (NewClient has no error return).
 	httpClient *http.Client
 	mu         sync.Mutex
 	lastReqAt  time.Time
@@ -86,25 +90,53 @@ type Client struct {
 	rateSlot   chan struct{}
 }
 
-// NewClient initializes an exchange Client with safe defaults.
+// NewClient initializes an exchange Client with safe defaults. Configuration
+// mistakes are remembered and surfaced on the first submission because this
+// constructor intentionally cannot return an error.
 func NewClient(cfg Config) *Client {
+	var cfgErr error
+	setErr := func(err error) {
+		if cfgErr == nil {
+			cfgErr = err
+		}
+	}
 	if cfg.Stage == "" {
 		cfg.Stage = StageSandbox
 	}
-	if cfg.MaxRetries <= 0 {
+	stages := []string{string(StageSandbox), string(StageIntegration), string(StageCertification), string(StageProduction)}
+	if !slices.Contains(stages, string(cfg.Stage)) {
+		setErr(fmt.Errorf("unknown exchange stage %q (allowed: %s)%s",
+			cfg.Stage, strings.Join(stages, ", "), suggest.Hint(string(cfg.Stage), stages)))
+	}
+	if cfg.MaxRetries < 0 {
+		setErr(fmt.Errorf("MaxRetries must be nonnegative"))
+	}
+	if cfg.MaxRetries == 0 {
 		cfg.MaxRetries = 3
 	}
-	if cfg.InitialBackoff <= 0 {
+	if cfg.InitialBackoff < 0 {
+		setErr(fmt.Errorf("InitialBackoff must be nonnegative"))
+	}
+	if cfg.InitialBackoff == 0 {
 		cfg.InitialBackoff = 150 * time.Millisecond
 	}
-	if cfg.Timeout <= 0 {
+	if cfg.Timeout < 0 {
+		setErr(fmt.Errorf("Timeout must be nonnegative"))
+	}
+	if cfg.Timeout == 0 {
 		cfg.Timeout = 15 * time.Second
 	}
-	if cfg.AuditCapacity <= 0 {
+	if cfg.AuditCapacity < 0 {
+		setErr(fmt.Errorf("AuditCapacity must be nonnegative"))
+	}
+	if cfg.AuditCapacity == 0 {
 		cfg.AuditCapacity = 256
 	}
+	if cfg.RequestsPerSecond < 0 {
+		setErr(fmt.Errorf("RequestsPerSecond must be nonnegative"))
+	}
 	return &Client{
-		cfg: cfg, rateSlot: make(chan struct{}, 1),
+		cfg: cfg, cfgErr: cfgErr, rateSlot: make(chan struct{}, 1),
 		httpClient: &http.Client{
 			Timeout: cfg.Timeout, Transport: cfg.Transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -146,10 +178,8 @@ func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]a
 	if c.cfg.Stage == StageProduction && (!c.cfg.CertificationAttested || strings.TrimSpace(c.cfg.CertificationID) == "") {
 		return nil, ErrCertificationRequired
 	}
-	switch c.cfg.Stage {
-	case StageSandbox, StageIntegration, StageCertification, StageProduction:
-	default:
-		return nil, fmt.Errorf("unknown exchange stage")
+	if c.cfgErr != nil {
+		return nil, c.cfgErr
 	}
 	base, err := url.Parse(c.cfg.BaseURL)
 	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery {

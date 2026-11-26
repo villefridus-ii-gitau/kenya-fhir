@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"runtime"
 	"sort"
 	"strings"
@@ -111,6 +112,9 @@ func Mount(mux *http.ServeMux, adapter *engine.FHIRAdapter, opts MountOptions) (
 		}
 	}
 	prefix := routes.NormalizePrefix(opts.Prefix)
+	if err := validateMountPrefix(prefix); err != nil {
+		return nil, err
+	}
 	if prefix == "" {
 		mux.Handle("/", srv)
 	} else {
@@ -119,8 +123,29 @@ func Mount(mux *http.ServeMux, adapter *engine.FHIRAdapter, opts MountOptions) (
 	return srv, nil
 }
 
+// validateMountPrefix rejects prefixes that would make http.ServeMux panic or
+// silently register an unintended wildcard route.
+func validateMountPrefix(prefix string) error {
+	if prefix == "" {
+		return nil
+	}
+	if !strings.HasPrefix(prefix, "/") || strings.HasPrefix(prefix, "//") || path.Clean(prefix) != prefix ||
+		strings.ContainsAny(prefix, "{}?#%\\ \t\r\n") {
+		return fmt.Errorf("invalid mount prefix %q", prefix)
+	}
+	return nil
+}
+
 // ServeHTTP dispatches incoming HTTP requests to built-in or imported predefined routes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s == nil || s.mux == nil || s.crossOrigin == nil || s.slots == nil {
+		writeError(w, http.StatusServiceUnavailable, "server is not initialized; use NewServer or Mount")
+		return
+	}
+	if r == nil {
+		writeError(w, http.StatusBadRequest, "request is nil")
+		return
+	}
 	if r.URL.Path != routes.PathHealth {
 		select {
 		case s.slots <- struct{}{}:
@@ -284,7 +309,14 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	if !allowGET(w, r) {
 		return
 	}
-	guide := profiles.GuideID(strings.TrimSpace(r.URL.Query().Get("guide")))
+	guideName := strings.TrimSpace(r.URL.Query().Get("guide"))
+	if guideName != "" {
+		if _, err := s.Adapter.Profiles().ResolveGuide(guideName); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	guide := profiles.GuideID(guideName)
 	profs := s.Adapter.Profiles().ListProfiles(guide)
 	writeJSON(w, http.StatusOK, map[string]any{"profiles": profs})
 }

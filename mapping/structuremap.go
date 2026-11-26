@@ -9,7 +9,11 @@ import (
 )
 
 // ExportStructureMap converts a declarative MappingSpec into an HL7 FHIR R4 StructureMap resource.
+// It returns nil for a nil spec so malformed callers cannot panic.
 func ExportStructureMap(spec *MappingSpec, prof *profiles.ProfileDefinition) map[string]any {
+	if spec == nil {
+		return nil
+	}
 	targetProfileURL := ""
 	targetResource := spec.Resource
 	if prof != nil {

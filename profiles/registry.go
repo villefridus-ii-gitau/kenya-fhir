@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
 )
 
 // GuideID identifies one of the six official Kenya DHA FHIR Implementation Guides.
@@ -157,9 +159,37 @@ func emptyRegistry() *Registry {
 
 // RegisterGuide adds or updates a GuideDescriptor and indexes its package name and aliases.
 func (r *Registry) RegisterGuide(g *GuideDescriptor) {
+	if g == nil {
+		return // Ignore a nil descriptor instead of panicking on g.ID.
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.ensureMaps()
 	r.registerGuide(g)
+}
+
+// ensureMaps makes the zero value of Registry usable. NewRegistry is still the
+// supported constructor, but defensive initialization avoids a nil-map panic
+// when a caller builds the struct directly. The caller must hold the lock.
+func (r *Registry) ensureMaps() {
+	if r.archives == nil {
+		r.archives = make(map[GuideID]*Archive)
+	}
+	if r.guides == nil {
+		r.guides = make(map[GuideID]*GuideDescriptor)
+	}
+	if r.aliases == nil {
+		r.aliases = make(map[string]GuideID)
+	}
+	if r.profiles == nil {
+		r.profiles = make(map[canonicalKey]*ProfileDefinition)
+	}
+	if r.byGuide == nil {
+		r.byGuide = make(map[GuideID]map[string]*ProfileDefinition)
+	}
+	if r.issues == nil {
+		r.issues = make(map[GuideID][]UpstreamIssue)
+	}
 }
 
 func (r *Registry) registerGuide(g *GuideDescriptor) {
@@ -185,8 +215,12 @@ func (r *Registry) registerGuide(g *GuideDescriptor) {
 
 // RegisterProfile adds or replaces a ProfileDefinition in the registry.
 func (r *Registry) RegisterProfile(p *ProfileDefinition) {
+	if p == nil {
+		return // Ignore a nil profile instead of panicking on p.Guide.
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.ensureMaps()
 	r.registerProfile(cloneProfile(p))
 }
 
@@ -206,6 +240,7 @@ func (r *Registry) registerProfile(p *ProfileDefinition) {
 func (r *Registry) RecordIssues(guide GuideID, issues []UpstreamIssue) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.ensureMaps()
 	r.issues[guide] = append([]UpstreamIssue(nil), issues...)
 }
 
@@ -233,13 +268,26 @@ func (r *Registry) ResolveGuide(nameOrAlias string) (*GuideDescriptor, error) {
 func (r *Registry) resolveGuide(nameOrAlias string) (*GuideDescriptor, error) {
 	gid, ok := r.aliases[strings.ToLower(strings.TrimSpace(nameOrAlias))]
 	if !ok {
-		return nil, fmt.Errorf("unknown Kenya DHA implementation guide %q", nameOrAlias)
+		return nil, fmt.Errorf("unknown Kenya DHA implementation guide %q%s", nameOrAlias, r.guideHint(nameOrAlias))
 	}
 	g, ok := r.guides[gid]
 	if !ok {
 		return nil, fmt.Errorf("guide %q is not loaded", gid)
 	}
 	return g, nil
+}
+
+// guideHint builds a "did you mean" suffix from every registered id, package
+// name and alias. The caller must hold the registry lock.
+func (r *Registry) guideHint(name string) string {
+	candidates := make([]string, 0, len(r.aliases)+len(r.guides))
+	for alias := range r.aliases {
+		candidates = append(candidates, alias)
+	}
+	for id := range r.guides {
+		candidates = append(candidates, string(id))
+	}
+	return suggest.Hint(name, candidates)
 }
 
 // ListGuides returns all registered DHA Implementation Guides in canonical module order.
@@ -358,7 +406,17 @@ func (r *Registry) resolveProfile(g *GuideDescriptor, version, hint string) (*Pr
 	if found != nil {
 		return found, nil
 	}
-	return nil, fmt.Errorf("profile %q not found in guide %q (v%s)", hint, g.ID, g.Version)
+	candidates := make([]string, 0, len(r.byGuide[g.ID])*2)
+	for key := range r.byGuide[g.ID] {
+		candidates = append(candidates, key)
+	}
+	for _, p := range r.byGuide[g.ID] {
+		if p.ResourceType != "" {
+			candidates = append(candidates, p.ResourceType)
+		}
+	}
+	return nil, fmt.Errorf("profile %q not found in guide %q (v%s)%s",
+		hint, g.ID, g.Version, suggest.Hint(hint, candidates))
 }
 
 func cloneGuide(g *GuideDescriptor) *GuideDescriptor {

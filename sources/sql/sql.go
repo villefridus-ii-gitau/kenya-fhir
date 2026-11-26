@@ -8,6 +8,7 @@ import (
 	stdsql "database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -145,13 +146,35 @@ func Open(dialect Dialect, dsn, schemaName string) (*Connector, error) {
 	return conn, nil
 }
 
-func (c *Connector) Name() string { return "sql:" + string(c.dialect) }
+func (c *Connector) Name() string {
+	if c == nil {
+		return "sql:<nil>"
+	}
+	return "sql:" + string(c.dialect)
+}
+
+// requireExec rejects both a plain nil and an interface holding a typed nil
+// pointer, which would otherwise panic on the first database call.
+func (c *Connector) requireExec() (QueryExecutor, error) {
+	if c == nil || c.exec == nil {
+		return nil, fmt.Errorf("sql connector has no QueryExecutor; pass one to NewConnector")
+	}
+	v := reflect.ValueOf(c.exec)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if v.IsNil() {
+			return nil, fmt.Errorf("sql connector has a nil QueryExecutor; pass one to NewConnector")
+		}
+	}
+	return c.exec, nil
+}
 
 func (c *Connector) Connect(ctx context.Context) error {
-	if c.exec == nil {
-		return fmt.Errorf("sql connector has nil QueryExecutor")
+	exec, err := c.requireExec()
+	if err != nil {
+		return err
 	}
-	return c.exec.PingContext(ctx)
+	return exec.PingContext(ctx)
 }
 
 var safeIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -213,6 +236,9 @@ func (c *Connector) placeholder(idx int) string {
 }
 
 func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, error) {
+	if _, err := c.requireExec(); err != nil {
+		return nil, err
+	}
 	if c.dialect == DialectSQLite {
 		return c.discoverSQLiteSchema(ctx)
 	}
@@ -235,7 +261,11 @@ func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, 
 		query = `SELECT table_name AS "table_name", column_name AS "column_name", data_type AS "data_type", nullable AS "is_nullable" FROM all_tab_columns WHERE owner = ` + scope + " ORDER BY table_name, column_id"
 	}
 
-	rows, err := c.exec.QueryRows(ctx, query, args...)
+	exec, err := c.requireExec()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := exec.QueryRows(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("discovering SQL schema: %w", err)
 	}
@@ -263,11 +293,15 @@ func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, 
 }
 
 func (c *Connector) discoverSQLiteSchema(ctx context.Context) ([]sources.TableSchema, error) {
+	exec, err := c.requireExec()
+	if err != nil {
+		return nil, err
+	}
 	prefix, err := c.schemaPrefix()
 	if err != nil {
 		return nil, err
 	}
-	tblRows, err := c.exec.QueryRows(ctx, "SELECT name FROM "+prefix+"sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+	tblRows, err := exec.QueryRows(ctx, "SELECT name FROM "+prefix+"sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
 	if err != nil {
 		return nil, fmt.Errorf("discovering SQLite tables: %w", err)
 	}
@@ -277,7 +311,7 @@ func (c *Connector) discoverSQLiteSchema(ctx context.Context) ([]sources.TableSc
 		if err := validateIdent(tbl); err != nil {
 			return nil, err
 		}
-		pragmaRows, err := c.exec.QueryRows(ctx, fmt.Sprintf("PRAGMA %stable_info(%s)", prefix, c.quoteIdent(tbl)))
+		pragmaRows, err := exec.QueryRows(ctx, fmt.Sprintf("PRAGMA %stable_info(%s)", prefix, c.quoteIdent(tbl)))
 		if err != nil {
 			return nil, fmt.Errorf("inspecting SQLite table %q: %w", tbl, err)
 		}
@@ -298,11 +332,15 @@ func (c *Connector) discoverSQLiteSchema(ctx context.Context) ([]sources.TableSc
 }
 
 func (c *Connector) FetchRecords(ctx context.Context, table string, opts sources.QueryOptions) ([]map[string]any, error) {
+	exec, err := c.requireExec()
+	if err != nil {
+		return nil, err
+	}
 	query, args, err := c.recordsQuery(table, opts)
 	if err != nil {
 		return nil, err
 	}
-	return c.exec.QueryRows(ctx, query, args...)
+	return exec.QueryRows(ctx, query, args...)
 }
 
 func (c *Connector) recordsQuery(table string, opts sources.QueryOptions) (string, []any, error) {
@@ -384,7 +422,12 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 			errs <- fmt.Errorf("limit and offset must be nonnegative")
 			return
 		}
-		if db, ok := c.exec.(*DBExecutor); ok {
+		exec, err := c.requireExec()
+		if err != nil {
+			errs <- err
+			return
+		}
+		if db, ok := exec.(*DBExecutor); ok {
 			// A single cursor keeps one snapshot and avoids rescanning earlier pages.
 			// The requested limit is enforced here rather than in SQL so the
 			// cursor stops as soon as enough rows have been emitted.
@@ -449,6 +492,10 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 }
 
 func (c *Connector) TrackChanges(ctx context.Context, table string, since string) ([]sources.ChangeEvent, error) {
+	exec, err := c.requireExec()
+	if err != nil {
+		return nil, err
+	}
 	qualified, err := c.qualifiedTable(table)
 	if err != nil {
 		return nil, err
@@ -458,7 +505,7 @@ func (c *Connector) TrackChanges(ctx context.Context, table string, since string
 	}
 	query := fmt.Sprintf("SELECT * FROM %s WHERE %s > %s ORDER BY %s ASC",
 		qualified, c.quoteIdent(c.watermarkColumn), c.placeholder(1), c.quoteIdent(c.watermarkColumn))
-	rows, err := c.exec.QueryRows(ctx, query, since)
+	rows, err := exec.QueryRows(ctx, query, since)
 	if err != nil {
 		return nil, err
 	}
@@ -488,8 +535,8 @@ func (c *Connector) TrackChanges(ctx context.Context, table string, since string
 }
 
 func (c *Connector) Close() error {
-	if c.exec != nil {
-		return c.exec.Close()
+	if exec, err := c.requireExec(); err == nil {
+		return exec.Close()
 	}
 	return nil
 }

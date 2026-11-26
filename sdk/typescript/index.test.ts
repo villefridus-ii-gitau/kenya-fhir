@@ -4,6 +4,24 @@ import test from 'node:test';
 
 import { KenyaFHIRClient, PREDEFINED_ROUTES } from './index.ts';
 
+test('misused TypeScript SDK inputs are rejected with suggestions', async () => {
+  assert.throws(() => new KenyaFHIRClient('not a url'), /Invalid engine URL/);
+  assert.throws(() => new KenyaFHIRClient(''), /non-empty string/);
+
+  const client = new KenyaFHIRClient('http://127.0.0.1:1');
+
+  await assert.rejects(() => client.listProfiles('coree' as never), /did you mean 'core'/);
+  await assert.rejects(
+    () => client.validate('erxx' as never, { resourceType: 'Patient' }),
+    /did you mean 'erx'/,
+  );
+  await assert.rejects(() => client.importRoutes({ pack: 'cor' }), /did you mean 'core'/);
+  await assert.rejects(
+    () => client.callRoute('core.patient.to_fhirr', {}),
+    /did you mean 'core.patient.to_fhir'/,
+  );
+});
+
 test('KenyaFHIRClient exercises all REST SDK methods and error handling', async () => {
   const requests: Array<{ method: string; url: string; body: string }> = [];
 

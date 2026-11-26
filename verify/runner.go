@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kenya-fhir/kenya-fhir/engine"
+	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
 	"github.com/kenya-fhir/kenya-fhir/routes"
 	"github.com/kenya-fhir/kenya-fhir/sources"
 	"github.com/kenya-fhir/kenya-fhir/sources/generic"
@@ -118,6 +119,9 @@ func (r *Runner) RunSuite(ctx context.Context, suite *VerifySuite) (*Verificatio
 	}
 
 	conn := r.opts.Connector
+	if sources.IsNilConnector(conn) {
+		conn = nil
+	}
 	var ownConn sources.Connector
 	if conn == nil && suite.Database != nil {
 		var err error
@@ -199,7 +203,8 @@ func (r *Runner) runCase(
 				available = append(available, id)
 			}
 			sort.Strings(available)
-			cr.Error = fmt.Sprintf("unknown route_id %q (available: %s)", tc.RouteID, strings.Join(available, ", "))
+			cr.Error = fmt.Sprintf("unknown route_id %q (available: %s)%s",
+				tc.RouteID, strings.Join(available, ", "), suggest.Hint(tc.RouteID, available))
 			return cr
 		}
 		matchedRoute = rt
@@ -523,9 +528,14 @@ func (r *Runner) verifyRoundTrip(
 	if reverseRouteID != "" {
 		revRoute, ok := routeMap[reverseRouteID]
 		if !ok {
+			available := make([]string, 0, len(routeMap))
+			for id := range routeMap {
+				available = append(available, id)
+			}
+			sort.Strings(available)
 			return &AssertionFailure{
 				Check:   "round_trip",
-				Message: fmt.Sprintf("unknown reverse_route_id %q", reverseRouteID),
+				Message: fmt.Sprintf("unknown reverse_route_id %q%s", reverseRouteID, suggest.Hint(reverseRouteID, available)),
 			}
 		}
 		status, resp, raw, err = r.doJSONRequest(ctx, revRoute.Method, baseURL+revRoute.Path, fhirRes)

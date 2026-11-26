@@ -5,6 +5,7 @@ package sources
 
 import (
 	"context"
+	"reflect"
 	"time"
 )
 
@@ -49,4 +50,20 @@ type Connector interface {
 	StreamRecords(ctx context.Context, collection string, opts QueryOptions) (<-chan map[string]any, <-chan error)
 	TrackChanges(ctx context.Context, collection string, since string) ([]ChangeEvent, error)
 	Close() error
+}
+
+// IsNilConnector reports whether c is nil, including the common mistake of an
+// interface holding a typed nil pointer (for example `var c *sql.Connector;
+// WithSource(cfg, c)`). Such a value passes `c == nil` but panics on first use.
+func IsNilConnector(c Connector) bool {
+	if c == nil {
+		return true
+	}
+	v := reflect.ValueOf(c)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }

@@ -43,8 +43,16 @@ func (c *Connector) LoadJSON(collection string, data []byte) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.ensureCollections()
 	c.collections[collection] = append(c.collections[collection], records...)
 	return nil
+}
+
+// ensureCollections makes the zero value of Connector usable.
+func (c *Connector) ensureCollections() {
+	if c.collections == nil {
+		c.collections = make(map[string][]map[string]any)
+	}
 }
 
 // LoadCSV reads CSV rows using the header line as field names into the named collection.
@@ -73,6 +81,7 @@ func (c *Connector) LoadCSV(collection string, r io.Reader) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.ensureCollections()
 	c.collections[collection] = append(c.collections[collection], records...)
 	return nil
 }
@@ -81,6 +90,7 @@ func (c *Connector) LoadCSV(collection string, r io.Reader) error {
 func (c *Connector) AddRecords(collection string, records ...map[string]any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.ensureCollections()
 	for _, row := range records {
 		c.collections[collection] = append(c.collections[collection], store.Clone(row))
 	}

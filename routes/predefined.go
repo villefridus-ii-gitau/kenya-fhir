@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 )
 
@@ -23,12 +24,15 @@ func PredefinedPack(name string) (*RoutePack, error) {
 		return combined, nil
 	}
 
+	available := []string{"all"}
 	for _, p := range AllPredefinedPacks() {
 		if p.Name == key {
 			return p, nil
 		}
+		available = append(available, p.Name)
 	}
-	return nil, fmt.Errorf("unknown predefined route pack %q (available: all, core, eclaims, kps, erx, ems, nccp)", name)
+	return nil, fmt.Errorf("unknown predefined route pack %q (available: %s)%s",
+		name, strings.Join(available, ", "), suggest.Hint(name, available))
 }
 
 // AllPredefinedPacks returns one predefined RoutePack for each of the six Kenya DHA guides.

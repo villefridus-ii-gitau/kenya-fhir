@@ -103,6 +103,9 @@ func ParseMapping(data []byte) (*MappingSpec, error) {
 			}
 		}
 	}
+	if err := ValidateTransforms(&spec); err != nil {
+		return nil, err
+	}
 	return &spec, nil
 }
 

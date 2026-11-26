@@ -8,6 +8,7 @@ Supports both:
 from __future__ import annotations
 
 import copy
+import difflib
 import ipaddress
 import json
 import os
@@ -141,6 +142,18 @@ DEFAULT_CONCEPT_MAPS["eclaims-claim-type"] = {
     key: {**coding, "system": "https://fhir.dha.go.ke/terminology/CodeSystem/claim-type-cs"}
     for key, coding in DEFAULT_CONCEPT_MAPS["sha-claim-type"].items()
 }
+
+
+def _suggest(value: Any, candidates: Any) -> str:
+    """Return a 'did you mean' suffix for a mistyped identifier, or ''."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    names = list(candidates)
+    lowered = {name.lower(): name for name in names if isinstance(name, str)}
+    matches = difflib.get_close_matches(value.strip().lower(), list(lowered), n=1, cutoff=0.6)
+    if not matches:
+        return ""
+    return f" (did you mean {lowered[matches[0]]!r}?)"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -479,8 +492,13 @@ class FHIRAdapter:
             strict: Validate inbound and outbound resources before returning mapped data.
             engine_url: Optional base URL of a running ``kenya-fhir serve`` REST server.
         """
-        if guide not in KENYA_GUIDE_METADATA:
-            raise ValueError(f"Unsupported Kenya DHA guide: {guide!r}")
+        if not isinstance(guide, str) or guide not in KENYA_GUIDE_METADATA:
+            raise ValueError(
+                f"Unsupported Kenya DHA guide: {guide!r}"
+                f"{_suggest(guide, KENYA_GUIDE_METADATA)}"
+            )
+        if mappings is not None and not os.path.isdir(mappings):
+            raise ValueError(f"Mappings directory does not exist or is not a directory: {mappings!r}")
         self.guide = guide
         self.version = version or KENYA_GUIDE_METADATA[guide]["version"]
         self.strict = strict
@@ -518,8 +536,8 @@ class FHIRAdapter:
 
     def register_mapping(self, spec: Dict[str, Any]) -> None:
         """Register an in-memory mapping specification dictionary by its ``name``."""
-        if "name" not in spec:
-            raise ValueError("Mapping spec must include 'name'")
+        if not isinstance(spec, dict) or not spec.get("name"):
+            raise ValueError("Mapping spec must be a dictionary including a non-empty 'name'")
         self.specs[spec["name"]] = copy.deepcopy(spec)
 
     def register_concept_map(self, name: str, entries: Dict[str, Dict[str, str]]) -> None:
@@ -543,11 +561,18 @@ class FHIRAdapter:
             return result["resource"]
 
         if mapping_name not in self.specs:
-            raise KeyError(f"Mapping {mapping_name!r} is not registered")
+            raise KeyError(
+                f"Mapping {mapping_name!r} is not registered{_suggest(mapping_name, self.specs)}"
+            )
 
         spec = self.specs[mapping_name]
-        guide = spec.get("guide", self.guide)
-        guide_meta = KENYA_GUIDE_METADATA.get(guide, KENYA_GUIDE_METADATA["core"])
+        guide = spec.get("guide") or self.guide
+        if guide not in KENYA_GUIDE_METADATA:
+            raise ValueError(
+                f"Unknown guide {guide!r} in mapping {mapping_name!r}"
+                f"{_suggest(guide, KENYA_GUIDE_METADATA)}"
+            )
+        guide_meta = KENYA_GUIDE_METADATA[guide]
         resource_type = spec.get("resource", "Patient")
         profile_id = spec.get("profile")
 
@@ -604,7 +629,9 @@ class FHIRAdapter:
             )["data"]
 
         if mapping_name not in self.specs:
-            raise KeyError(f"Mapping {mapping_name!r} is not registered")
+            raise KeyError(
+                f"Mapping {mapping_name!r} is not registered{_suggest(mapping_name, self.specs)}"
+            )
 
         spec = self.specs[mapping_name]
         if self.strict:
@@ -654,8 +681,10 @@ class FHIRAdapter:
     ) -> ValidationResult:
         """Validate a FHIR R4 resource or Bundle against the configured Kenya DHA guide."""
         target = guide or self.guide
-        if target not in KENYA_GUIDE_METADATA:
-            raise ValueError(f"Unknown guide {target!r}")
+        if not isinstance(target, str) or target not in KENYA_GUIDE_METADATA:
+            raise ValueError(
+                f"Unknown guide {target!r}{_suggest(target, KENYA_GUIDE_METADATA)}"
+            )
         version = version or (self.version if target == self.guide else KENYA_GUIDE_METADATA[target]["version"])
         payload = {"guide": target, "version": version, "profile": profile or "", "resource": resource}
         raw = self._post_json(f"{self.engine_url}/v1/validate", payload) if self.engine_url else self._validate_local(payload)
@@ -813,6 +842,9 @@ class FHIRAdapter:
 
     def import_routes(self, pack: str = "all") -> Dict[str, Any]:
         """Import a predefined route pack on the remote Go engine (no-op in standalone mode)."""
+        valid_packs = set(KENYA_GUIDE_METADATA) | {"all"}
+        if not isinstance(pack, str) or pack not in valid_packs:
+            raise ValueError(f"Unknown predefined route pack {pack!r}{_suggest(pack, valid_packs)}")
         if not self.engine_url:
             return {"imported": list(PREDEFINED_ROUTE_SPECS.values())}
         return self._post_json(f"{self.engine_url}/v1/routes/import", {"pack": pack})
@@ -832,7 +864,8 @@ class FHIRAdapter:
                     spec = item
                     break
         if spec is None:
-            raise KeyError(f"Unknown predefined route {route_id_or_path!r}")
+            known = list(PREDEFINED_ROUTE_SPECS) + list(PREDEFINED_ROUTES.values())
+            raise KeyError(f"Unknown predefined route {route_id_or_path!r}{_suggest(route_id_or_path, known)}")
 
         mode = spec["mode"]
         if mode == "to-fhir":

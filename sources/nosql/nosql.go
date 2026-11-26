@@ -5,6 +5,7 @@ package nosql
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
 	"sync"
 	"time"
@@ -36,6 +37,9 @@ func NewMemoryDocumentStore() *MemoryDocumentStore {
 func (m *MemoryDocumentStore) Insert(collection string, docs ...map[string]any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.data == nil {
+		m.data = make(map[string][]map[string]any)
+	}
 	for _, doc := range docs {
 		m.data[collection] = append(m.data[collection], records.Clone(doc))
 	}
@@ -104,23 +108,46 @@ func NewConnector(driverName string, store DocumentStore) *Connector {
 	return &Connector{driverName: driverName, store: store}
 }
 
-func (c *Connector) Name() string { return "nosql:" + c.driverName }
-
-func (c *Connector) Connect(context.Context) error {
-	if c.store == nil {
-		return fmt.Errorf("nosql connector has nil DocumentStore")
+func (c *Connector) Name() string {
+	if c == nil {
+		return "nosql:<nil>"
 	}
-	return nil
+	return "nosql:" + c.driverName
+}
+
+// requireStore rejects both a plain nil and an interface holding a typed nil
+// pointer, which would otherwise panic on the first database call.
+func (c *Connector) requireStore() (DocumentStore, error) {
+	if c == nil || c.store == nil {
+		return nil, fmt.Errorf("nosql connector has no DocumentStore; pass one to NewConnector")
+	}
+	v := reflect.ValueOf(c.store)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if v.IsNil() {
+			return nil, fmt.Errorf("nosql connector has a nil DocumentStore; pass one to NewConnector")
+		}
+	}
+	return c.store, nil
+}
+
+func (c *Connector) Connect(context.Context) (err error) {
+	_, err = c.requireStore()
+	return err
 }
 
 func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, error) {
-	cols, err := c.store.ListCollections(ctx)
+	store, err := c.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	cols, err := store.ListCollections(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]sources.TableSchema, 0, len(cols))
 	for _, col := range cols {
-		sample, err := c.store.Find(ctx, col, nil, 5, 0)
+		sample, err := store.Find(ctx, col, nil, 5, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +168,11 @@ func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, 
 }
 
 func (c *Connector) FetchRecords(ctx context.Context, collection string, opts sources.QueryOptions) ([]map[string]any, error) {
-	return c.store.Find(ctx, collection, opts.Filters, opts.Limit, opts.Offset)
+	store, err := c.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	return store.Find(ctx, collection, opts.Filters, opts.Limit, opts.Offset)
 }
 
 func (c *Connector) StreamRecords(ctx context.Context, collection string, opts sources.QueryOptions) (<-chan map[string]any, <-chan error) {
@@ -150,7 +181,12 @@ func (c *Connector) StreamRecords(ctx context.Context, collection string, opts s
 	go func() {
 		defer close(out)
 		defer close(errs)
-		docs, err := c.FetchRecords(ctx, collection, opts)
+		store, err := c.requireStore()
+		if err != nil {
+			errs <- err
+			return
+		}
+		docs, err := store.Find(ctx, collection, opts.Filters, opts.Limit, opts.Offset)
 		if err != nil {
 			errs <- err
 			return
@@ -168,12 +204,16 @@ func (c *Connector) StreamRecords(ctx context.Context, collection string, opts s
 }
 
 func (c *Connector) TrackChanges(ctx context.Context, collection, since string) ([]sources.ChangeEvent, error) {
-	return c.store.Changes(ctx, collection, since)
+	store, err := c.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	return store.Changes(ctx, collection, since)
 }
 
 func (c *Connector) Close() error {
-	if c.store != nil {
-		return c.store.Close()
+	if store, err := c.requireStore(); err == nil {
+		return store.Close()
 	}
 	return nil
 }

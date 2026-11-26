@@ -50,7 +50,9 @@ func main() {
 		guide := fs.String("guide", "core", "DHA guide module (core, eclaims, kps, erx, ems, nccp)")
 		_ = fs.Parse(os.Args[2:])
 		reg := profiles.NewRegistry()
-		out, _ := json.MarshalIndent(reg.ListProfiles(profiles.GuideID(*guide)), "", "  ")
+		desc, err := reg.ResolveGuide(*guide)
+		must(err)
+		out, _ := json.MarshalIndent(reg.ListProfiles(desc.ID), "", "  ")
 		fmt.Println(string(out))
 
 	case "routes":

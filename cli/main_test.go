@@ -27,6 +27,32 @@ func buildCLIBinary(t *testing.T) string {
 	return binPath
 }
 
+func TestCLIMisspelledIdentifiers(t *testing.T) {
+	binPath := buildCLIBinary(t)
+	repoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := [][]string{
+		{"profiles", "--guide", "coree"},
+		{"routes", "--pack", "coree"},
+		{"validate", "--guide", "coree", "--input", "examples/data/valid_patient_fhir.json"},
+		{"to-fhir", "--guide", "coree", "--mappings", "./examples/mappings", "--mapping", "patient_mapping", "--input", "examples/sample_patient.json"},
+	}
+	for _, args := range cases {
+		cmd := exec.Command(binPath, args...)
+		cmd.Dir = repoRoot
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("CLI %v unexpectedly succeeded: %s", args, out)
+			continue
+		}
+		if !strings.Contains(string(out), "did you mean") {
+			t.Errorf("CLI %v did not suggest a correction: %s", args, out)
+		}
+	}
+}
+
 func TestCLISubcommands(t *testing.T) {
 	binPath := buildCLIBinary(t)
 	repoRoot, err := filepath.Abs("..")

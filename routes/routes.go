@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 )
 
@@ -205,54 +206,5 @@ func JoinPath(prefix, path string) string {
 // SuggestClosestPath returns the closest candidate path to target using edit distance
 // so 404 responses can guide callers who mistyped a predefined route.
 func SuggestClosestPath(target string, candidates []string) string {
-	if len(target) > 256 {
-		return ""
-	}
-	best := ""
-	bestDist := 1 << 30
-	cleanTarget := strings.ToLower(strings.TrimSpace(target))
-	for _, c := range candidates {
-		if len(c) > 256 {
-			continue
-		}
-		d := levenshtein(cleanTarget, strings.ToLower(c))
-		if d < bestDist {
-			bestDist = d
-			best = c
-		}
-	}
-	if best == "" || bestDist > max(6, len(cleanTarget)/2) {
-		return ""
-	}
-	return best
-}
-
-func levenshtein(a, b string) int {
-	ra, rb := []rune(a), []rune(b)
-	if len(ra) == 0 {
-		return len(rb)
-	}
-	if len(rb) == 0 {
-		return len(ra)
-	}
-	prev := make([]int, len(rb)+1)
-	curr := make([]int, len(rb)+1)
-	for j := range prev {
-		prev[j] = j
-	}
-	for i := 1; i <= len(ra); i++ {
-		curr[0] = i
-		for j := 1; j <= len(rb); j++ {
-			cost := 1
-			if ra[i-1] == rb[j-1] {
-				cost = 0
-			}
-			ins := curr[j-1] + 1
-			del := prev[j] + 1
-			sub := prev[j-1] + cost
-			curr[j] = min(ins, min(del, sub))
-		}
-		prev, curr = curr, prev
-	}
-	return prev[len(rb)]
+	return suggest.Closest(target, candidates)
 }

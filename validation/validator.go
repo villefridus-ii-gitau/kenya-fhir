@@ -140,11 +140,22 @@ func (r *ValidationResult) fail(code, path, message string) {
 	r.Issues = append(r.Issues, Issue{Severity: SeverityError, Code: code, Path: path, Message: message})
 }
 
+// ensureRegistry makes the zero value of Validator usable. NewValidator and
+// NewValidatorWithPackageCache remain the supported constructors.
+func (v *Validator) ensureRegistry() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.profiles == nil {
+		v.profiles = profiles.NewRegistry()
+	}
+}
+
 // PrepareGuide loads a guide before the application begins accepting requests.
 func (v *Validator) PrepareGuide(ctx context.Context, guide profiles.GuideID, version string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	v.ensureRegistry()
 	desc, archive, _, err := v.profiles.ValidationTarget(guide, version, "")
 	if err != nil {
 		return err
@@ -175,6 +186,7 @@ func (v *Validator) ValidateBundle(guide profiles.GuideID, version string, bundl
 
 // ValidateContext honours caller cancellation and never downloads definitions or sends resource data.
 func (v *Validator) ValidateContext(ctx context.Context, guide profiles.GuideID, version, hint string, resource map[string]any) ValidationResult {
+	v.ensureRegistry()
 	res := ValidationResult{Guide: guide, Valid: true, DependencyMode: "embedded-r4"}
 	if v.packageCache != "" {
 		res.DependencyMode = "pinned-cache"

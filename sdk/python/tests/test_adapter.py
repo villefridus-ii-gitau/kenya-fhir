@@ -195,5 +195,48 @@ class TestPythonFHIRAdapter(unittest.TestCase):
         self.assertEqual(report["passed_records"], 1)
 
 
+class TestPythonSDKMisuse(unittest.TestCase):
+    def test_mistyped_guide_gets_suggestion(self):
+        with self.assertRaises(ValueError) as ctx:
+            FHIRAdapter(guide="coree")
+        message = str(ctx.exception)
+        self.assertIn("did you mean", message)
+        self.assertIn("core", message)
+
+    def test_missing_mappings_directory_is_rejected(self):
+        with self.assertRaises(ValueError):
+            FHIRAdapter(guide="core", mappings="/definitely/not/a/mapping/directory")
+
+    def test_mistyped_mapping_and_route_get_suggestions(self):
+        adapter = FHIRAdapter(guide="core", mappings=str(MAPPINGS_DIR))
+        with self.assertRaises(KeyError) as ctx:
+            adapter.to_fhir("patient_mappng", {"patient_id": "P1"})
+        self.assertIn("did you mean", str(ctx.exception))
+        self.assertIn("patient_mapping", str(ctx.exception))
+
+        with self.assertRaises(KeyError) as ctx:
+            adapter.call_route("core.patient.to_fhirr", {"patient_id": "P1"})
+        self.assertIn("did you mean", str(ctx.exception))
+
+    def test_mistyped_guide_in_mapping_and_validation(self):
+        adapter = FHIRAdapter(guide="core")
+        adapter.register_mapping({"name": "bad", "guide": "coree", "resource": "Patient", "fields": {}})
+        with self.assertRaises(ValueError) as ctx:
+            adapter.to_fhir("bad", {})
+        self.assertIn("did you mean", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            adapter.validate({"resourceType": "Patient"}, guide="erxx")
+        self.assertIn("did you mean", str(ctx.exception))
+
+    def test_invalid_registration_and_pack(self):
+        adapter = FHIRAdapter(guide="core")
+        with self.assertRaises(ValueError):
+            adapter.register_mapping(None)
+        with self.assertRaises(ValueError) as ctx:
+            adapter.import_routes("cor")
+        self.assertIn("did you mean", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

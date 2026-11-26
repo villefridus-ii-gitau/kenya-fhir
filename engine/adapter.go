@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/kenya-fhir/kenya-fhir/exchange"
 	"github.com/kenya-fhir/kenya-fhir/internal/limits"
+	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
 	"github.com/kenya-fhir/kenya-fhir/mapping"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 	"github.com/kenya-fhir/kenya-fhir/sources"
@@ -53,6 +55,16 @@ type BundleOptions struct {
 	ResolveRefs bool
 }
 
+// FHIR R4 Bundle types accepted by ComposeBundle. Rejecting unknown values
+// early prevents a misspelled type from silently producing an invalid Bundle.
+var validBundleTypes = []string{
+	"transaction", "transaction-response", "batch", "batch-response",
+	"document", "message", "collection", "history", "searchset",
+}
+
+// Request methods supported for transaction/batch Bundle entries.
+var validBundleMethods = []string{"POST", "PUT"}
+
 // BundleItem defines a source record or pre-built FHIR resource to include in a Bundle.
 // Supply either Resource, MappingName (a previously registered mapping), or
 // Mapping (an inline YAML/JSON mapping) together with Record.
@@ -85,6 +97,11 @@ func NewAdapter(cfg Config) (*FHIRAdapter, error) {
 	if cfg.Guide == "" {
 		cfg.Guide = profiles.GuideCore
 	}
+	// An interface holding a typed nil pointer is not equal to nil, but would
+	// panic the first time Mode B called through it. Normalize it up front.
+	if sources.IsNilConnector(cfg.SourceConnector) {
+		cfg.SourceConnector = nil
+	}
 	profReg := profiles.NewRegistry()
 	desc, err := profReg.ResolveGuide(string(cfg.Guide))
 	if err != nil {
@@ -92,7 +109,7 @@ func NewAdapter(cfg Config) (*FHIRAdapter, error) {
 	}
 	cfg.Guide = desc.ID
 	if cfg.Version != "" && cfg.Version != desc.Version {
-		return nil, fmt.Errorf("guide version %q is not installed", cfg.Version)
+		return nil, fmt.Errorf("guide version %q is not installed (installed version: %q)", cfg.Version, desc.Version)
 	}
 	termReg := terminology.NewRegistry()
 	mapper := mapping.NewEngine(profReg, termReg)
@@ -116,23 +133,71 @@ func NewAdapter(cfg Config) (*FHIRAdapter, error) {
 	}, nil
 }
 
+// ready reports whether the adapter was built by NewAdapter. Guarding against
+// the zero value turns a nil-pointer panic into an actionable error.
+func (a *FHIRAdapter) ready() error {
+	if a == nil || a.mapper == nil || a.validator == nil || a.profiles == nil {
+		return fmt.Errorf("adapter is not initialized; create it with NewAdapter")
+	}
+	return nil
+}
+
 // Profiles returns the underlying DHA profile registry.
-func (a *FHIRAdapter) Profiles() *profiles.Registry { return a.profiles }
+func (a *FHIRAdapter) Profiles() *profiles.Registry {
+	if a == nil {
+		return nil
+	}
+	return a.profiles
+}
 
 // Terminology returns the underlying terminology registry.
-func (a *FHIRAdapter) Terminology() *terminology.Registry { return a.terminology }
+func (a *FHIRAdapter) Terminology() *terminology.Registry {
+	if a == nil {
+		return nil
+	}
+	return a.terminology
+}
 
 // Mapper returns the underlying declarative mapping engine.
-func (a *FHIRAdapter) Mapper() *mapping.Engine { return a.mapper }
+func (a *FHIRAdapter) Mapper() *mapping.Engine {
+	if a == nil {
+		return nil
+	}
+	return a.mapper
+}
 
 // Validator returns the conformance validator.
-func (a *FHIRAdapter) Validator() *validation.Validator { return a.validator }
+func (a *FHIRAdapter) Validator() *validation.Validator {
+	if a == nil {
+		return nil
+	}
+	return a.validator
+}
 
 // SourceConnector returns the configured Mode B SourceConnector, or nil in Mode A.
-func (a *FHIRAdapter) SourceConnector() sources.Connector { return a.cfg.SourceConnector }
+func (a *FHIRAdapter) SourceConnector() sources.Connector {
+	if a == nil {
+		return nil
+	}
+	return a.cfg.SourceConnector
+}
+
+// mappingNames returns the registered mapping names, used to suggest a close
+// match when a caller mistypes a mapping name.
+func (a *FHIRAdapter) mappingNames() []string {
+	specs := a.mapper.ListSpecs()
+	names := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	return names
+}
 
 // RegisterMapping registers a mapping specification from YAML or JSON bytes.
 func (a *FHIRAdapter) RegisterMapping(raw []byte) (*mapping.MappingSpec, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	spec, err := mapping.ParseMapping(raw)
 	if err != nil {
 		return nil, err
@@ -148,15 +213,21 @@ func (a *FHIRAdapter) ToFHIR(mappingName string, record map[string]any) (*Transf
 
 // ToFHIRContext transforms and validates a record within the caller's context.
 func (a *FHIRAdapter) ToFHIRContext(ctx context.Context, mappingName string, record map[string]any) (*TransformResult, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	spec, ok := a.mapper.GetSpec(mappingName)
 	if !ok {
-		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
+		return nil, mapping.MissingMappingError(mappingName, a.mappingNames())
 	}
 	return a.transformSpec(ctx, spec, record)
 }
 
 // transformSpec transforms a parsed mapping without mutating adapter state.
 func (a *FHIRAdapter) transformSpec(ctx context.Context, spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("mapping spec is nil")
+	}
 	res, err := a.mapper.Transform(spec, record)
 	if err != nil {
 		return nil, err
@@ -184,6 +255,9 @@ func (a *FHIRAdapter) TransformSpec(spec *mapping.MappingSpec, record map[string
 
 // TransformSpecContext is TransformSpec with caller cancellation.
 func (a *FHIRAdapter) TransformSpecContext(ctx context.Context, spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	if spec == nil {
 		return nil, fmt.Errorf("mapping spec is nil")
 	}
@@ -199,6 +273,9 @@ func (a *FHIRAdapter) TransformInline(raw []byte, record map[string]any) (*Trans
 
 // TransformInlineContext is TransformInline with caller cancellation.
 func (a *FHIRAdapter) TransformInlineContext(ctx context.Context, raw []byte, record map[string]any) (*TransformResult, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	spec, err := mapping.ParseMapping(raw)
 	if err != nil {
 		return nil, err
@@ -208,8 +285,12 @@ func (a *FHIRAdapter) TransformInlineContext(ctx context.Context, raw []byte, re
 
 func (a *FHIRAdapter) validateMapping(ctx context.Context, spec *mapping.MappingSpec, resource map[string]any) validation.ValidationResult {
 	guide, version := a.cfg.Guide, a.cfg.Version
-	if spec.Guide != "" && spec.Guide != guide {
-		guide, version = spec.Guide, ""
+	specGuide := spec.Guide
+	if specGuide == "" {
+		specGuide = profiles.GuideCore
+	}
+	if specGuide != guide {
+		guide, version = specGuide, ""
 	}
 	if spec.Version != "" {
 		version = spec.Version
@@ -238,13 +319,16 @@ func (a *FHIRAdapter) FromFHIR(mappingName string, fhirInput any) (map[string]an
 
 // FromFHIRContext validates before reverse mapping when strict is requested by either the caller or the adapter.
 func (a *FHIRAdapter) FromFHIRContext(ctx context.Context, mappingName string, fhirInput any, strict bool) (map[string]any, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	resMap, err := decodeFHIRInput(fhirInput)
 	if err != nil {
 		return nil, err
 	}
 	spec, ok := a.mapper.GetSpec(mappingName)
 	if !ok {
-		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
+		return nil, mapping.MissingMappingError(mappingName, a.mappingNames())
 	}
 	return a.reverseSpec(ctx, spec, resMap, strict)
 }
@@ -257,6 +341,9 @@ func (a *FHIRAdapter) FromFHIRSpec(spec *mapping.MappingSpec, resource any) (map
 // FromFHIRSpecContext is FromFHIRSpec with caller cancellation and a strict
 // validation override.
 func (a *FHIRAdapter) FromFHIRSpecContext(ctx context.Context, spec *mapping.MappingSpec, resource any, strict bool) (map[string]any, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	if spec == nil {
 		return nil, fmt.Errorf("mapping spec is nil")
 	}
@@ -276,6 +363,9 @@ func (a *FHIRAdapter) FromFHIRInline(raw []byte, resource any) (map[string]any, 
 // FromFHIRInlineContext is FromFHIRInline with caller cancellation and an
 // explicit strict-validation override.
 func (a *FHIRAdapter) FromFHIRInlineContext(ctx context.Context, raw []byte, resource any, strict bool) (map[string]any, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	resMap, err := decodeFHIRInput(resource)
 	if err != nil {
 		return nil, err
@@ -309,6 +399,9 @@ func decodeFHIRInput(fhirInput any) (map[string]any, error) {
 }
 
 func (a *FHIRAdapter) reverseSpec(ctx context.Context, spec *mapping.MappingSpec, resMap map[string]any, strict bool) (map[string]any, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("mapping spec is nil")
+	}
 	if strict || a.cfg.StrictValidation {
 		result := a.validateMapping(ctx, spec, resMap)
 		if !result.Valid {
@@ -320,6 +413,11 @@ func (a *FHIRAdapter) reverseSpec(ctx context.Context, spec *mapping.MappingSpec
 
 // Validate validates a FHIR resource or Bundle against the adapter's configured guide.
 func (a *FHIRAdapter) Validate(resource map[string]any, profileHint string) validation.ValidationResult {
+	if err := a.ready(); err != nil {
+		return validation.ValidationResult{Valid: false, Issues: []validation.Issue{{
+			Severity: validation.SeverityError, Code: "ADAPTER_NOT_INITIALIZED", Message: err.Error(),
+		}}}
+	}
 	return a.validator.ValidateContext(context.Background(), a.cfg.Guide, a.cfg.Version, profileHint, resource)
 }
 
@@ -330,11 +428,21 @@ func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map
 
 // ComposeBundleContext builds and validates a Bundle within the caller's context.
 func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptions, items []BundleItem) (map[string]any, validation.ValidationResult, error) {
+	if err := a.ready(); err != nil {
+		return nil, validation.ValidationResult{}, err
+	}
 	if opts.Type == "" {
 		opts.Type = "transaction"
 	}
+	opts.Type = strings.ToLower(strings.TrimSpace(opts.Type))
+	if !slices.Contains(validBundleTypes, opts.Type) {
+		return nil, validation.ValidationResult{}, fmt.Errorf("invalid bundle type %q (allowed: %s)%s",
+			opts.Type, strings.Join(validBundleTypes, ", "), suggest.Hint(opts.Type, validBundleTypes))
+	}
 	if opts.Timestamp == "" {
 		opts.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	} else if _, err := time.Parse(time.RFC3339, strings.TrimSpace(opts.Timestamp)); err != nil {
+		return nil, validation.ValidationResult{}, fmt.Errorf("invalid bundle timestamp %q: %w", opts.Timestamp, err)
 	}
 
 	if opts.FullURLBase != "" {
@@ -348,6 +456,24 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 	fullURLByLogical := make(map[string]string)
 
 	for idx, item := range items {
+		if method := strings.ToUpper(strings.TrimSpace(item.Method)); method != "" && !slices.Contains(validBundleMethods, method) {
+			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d has invalid method %q (allowed: %s)%s",
+				idx, item.Method, strings.Join(validBundleMethods, ", "), suggest.Hint(method, validBundleMethods))
+		}
+		specified := 0
+		if item.Resource != nil {
+			specified++
+		}
+		if len(item.Mapping) > 0 {
+			specified++
+		}
+		if item.MappingName != "" {
+			specified++
+		}
+		if specified > 1 {
+			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d must provide exactly one of Resource, Mapping or MappingName", idx)
+		}
+
 		var res map[string]any
 		if item.Resource != nil {
 			res = item.Resource
@@ -416,7 +542,7 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 			"resource": res,
 		}
 		if opts.Type == "transaction" || opts.Type == "batch" {
-			method := items[idx].Method
+			method := strings.ToUpper(strings.TrimSpace(items[idx].Method))
 			url := rt
 			if method == "" {
 				if id != "" {
@@ -456,9 +582,12 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 
 // ExportStructureMap exports a registered mapping to an HL7 FHIR R4 StructureMap resource.
 func (a *FHIRAdapter) ExportStructureMap(mappingName string) (map[string]any, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	spec, ok := a.mapper.GetSpec(mappingName)
 	if !ok {
-		return nil, fmt.Errorf("mapping %q not registered", mappingName)
+		return nil, mapping.MissingMappingError(mappingName, a.mappingNames())
 	}
 	prof, _, _ := a.profiles.ResolveProfile(spec.Guide, spec.Version, spec.Profile)
 	return mapping.ExportStructureMap(spec, prof), nil
@@ -466,7 +595,7 @@ func (a *FHIRAdapter) ExportStructureMap(mappingName string) (map[string]any, er
 
 // CheckGuideUpgrade detects profile changes when upgrading a DHA guide and flags affected mappings.
 func (a *FHIRAdapter) CheckGuideUpgrade(newProfile *profiles.ProfileDefinition) []UpgradeImpact {
-	if newProfile == nil {
+	if newProfile == nil || a.ready() != nil {
 		return nil
 	}
 	oldProf, _, err := a.profiles.ResolveProfile(newProfile.Guide, "", newProfile.ID)
@@ -493,8 +622,17 @@ func (a *FHIRAdapter) CheckGuideUpgrade(newProfile *profiles.ProfileDefinition) 
 
 // FetchAndTransform executes Mode B managed ingestion from the configured SourceConnector.
 func (a *FHIRAdapter) FetchAndTransform(ctx context.Context, mappingName, collection string, opts sources.QueryOptions) ([]*TransformResult, error) {
-	if a.cfg.SourceConnector == nil {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
+	if sources.IsNilConnector(a.cfg.SourceConnector) {
 		return nil, fmt.Errorf("Mode B FetchAndTransform requires SourceConnector to be configured")
+	}
+	if strings.TrimSpace(collection) == "" {
+		return nil, fmt.Errorf("Mode B FetchAndTransform requires a collection/table name")
+	}
+	if opts.Limit < 0 || opts.Offset < 0 {
+		return nil, fmt.Errorf("query limit and offset must be nonnegative")
 	}
 	if err := a.cfg.SourceConnector.Connect(ctx); err != nil {
 		return nil, err
@@ -516,6 +654,9 @@ func (a *FHIRAdapter) FetchAndTransform(ctx context.Context, mappingName, collec
 
 // ExchangeBundle submits a validated FHIR Bundle to HIE/SHA via the configured ExchangeClient.
 func (a *FHIRAdapter) ExchangeBundle(ctx context.Context, bundle map[string]any) (*exchange.ExchangeResponse, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
 	if a.cfg.ExchangeClient == nil {
 		return nil, fmt.Errorf("ExchangeBundle requires ExchangeClient to be configured")
 	}

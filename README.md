@@ -36,6 +36,7 @@ The standalone server binds to loopback by default. An external listener require
 - **Interoperable Mappings**: Author concise YAML/JSON mappings validated against [`examples/schemas/mapping-spec.schema.json`](examples/schemas/mapping-spec.schema.json), or import/export HL7 FHIR R4 `StructureMap` resources.
 - **Official Package Auditing**: [`profiles.PackageManager`](profiles/package_manager.go) fetches DHA `package.tgz` archives, verifies pinned SHA-256 checksums, tracks `status` + `notForPublication`, and reports upstream canonical URL mismatches without silently modifying official definitions.
 - **Predefined Routes & DB Verification**: Import typo-free predefined routes via [`routes`](routes/predefined.go) / `api.Mount`, and verify real PostgreSQL, MySQL, SQLite, or CSV records against expected FHIR outputs via [`verify`](verify/runner.go) (`kenya-fhir verify`).
+- **Misuse-tolerant API**: Misspelled guide IDs, aliases, profiles, route packs, mapping names, transform names, ConceptMaps and exchange stages produce actionable `did you mean` errors instead of silent fallbacks. Nil specs, nil/zero-value registries and connectors (including typed-nil interface values), invalid Bundle options and malformed HTTP mount prefixes return errors instead of panicking. The Go, Python and TypeScript SDKs share this behavior.
 
 ## Quick Start
 

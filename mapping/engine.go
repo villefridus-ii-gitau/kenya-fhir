@@ -11,9 +11,19 @@ import (
 	"time"
 
 	"github.com/kenya-fhir/kenya-fhir/internal/limits"
+	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
 	"github.com/kenya-fhir/kenya-fhir/profiles"
 	"github.com/kenya-fhir/kenya-fhir/terminology"
 )
+
+// knownTransforms is the complete set of forward transform names accepted in
+// mapping specs. Validating them at parse time turns a typo such as
+// "transfrom: lower" (silently ignored before) into an actionable error.
+var knownTransforms = []string{
+	"", "identity", "date", "datetime", "lower", "upper", "trim",
+	"split_name_given", "split_name_family", "kenya_phone", "reference",
+	"codeable_concept", "coding", "money_kes",
+}
 
 // Engine executes declarative bidirectional mappings between application records and FHIR R4 resources.
 type Engine struct {
@@ -38,11 +48,33 @@ func NewEngine(profReg *profiles.Registry, termReg *terminology.Registry) *Engin
 	}
 }
 
-// RegisterSpec registers a parsed MappingSpec by its Name.
+// RegisterSpec registers a parsed MappingSpec by its Name. A nil spec is
+// ignored rather than causing a nil-pointer panic in long-running services.
 func (e *Engine) RegisterSpec(spec *MappingSpec) {
+	if spec == nil {
+		return
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.specs == nil {
+		e.specs = make(map[string]*MappingSpec)
+	}
 	e.specs[spec.Name] = cloneSpec(spec)
+}
+
+// ensureRegistries makes the zero value of Engine usable. NewEngine is still
+// the supported constructor; this avoids nil-pointer panics for direct struct
+// literals. The caller must hold the write lock.
+func (e *Engine) ensureRegistries() {
+	if e.profiles == nil {
+		e.profiles = profiles.NewRegistry()
+	}
+	if e.terminology == nil {
+		e.terminology = terminology.NewRegistry()
+	}
+	if e.specs == nil {
+		e.specs = make(map[string]*MappingSpec)
+	}
 }
 
 // GetSpec retrieves a registered MappingSpec by name.
@@ -79,11 +111,54 @@ func (e *Engine) LoadDir(dir string) error {
 	return nil
 }
 
+// ValidateTransforms rejects unknown transform names in a mapping spec. It is
+// called by ParseMapping so typos are reported when the mapping is loaded, not
+// much later during a patient transformation.
+func ValidateTransforms(spec *MappingSpec) error {
+	if spec == nil {
+		return fmt.Errorf("mapping spec is nil")
+	}
+	for _, field := range spec.Fields {
+		for _, rule := range field.Rules() {
+			valid := false
+			for _, known := range knownTransforms {
+				if rule.Transform == known {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				return fmt.Errorf("unknown transform %q for target %q%s",
+					rule.Transform, rule.Target, suggest.Hint(rule.Transform, knownTransforms))
+			}
+		}
+	}
+	return nil
+}
+
+// MissingMappingError builds the error returned for an unregistered mapping,
+// including a "did you mean" hint when the name is a likely typo.
+func MissingMappingError(name string, registered []string) error {
+	sort.Strings(registered)
+	return fmt.Errorf("mapping %q is not registered%s", name, suggest.Hint(name, registered))
+}
+
+// names returns a snapshot of registered mapping names.
+func (e *Engine) names() []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]string, 0, len(e.specs))
+	for name := range e.specs {
+		out = append(out, name)
+	}
+	return out
+}
+
 // ToFHIR transforms an application data map into a FHIR R4 resource map according to mappingName.
 func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]any, error) {
 	spec, ok := e.GetSpec(mappingName)
 	if !ok {
-		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
+		return nil, MissingMappingError(mappingName, e.names())
 	}
 
 	return e.Transform(spec, source)
@@ -91,13 +166,28 @@ func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]a
 
 // Transform applies a particular mapping so callers can validate against that same revision.
 func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string]any, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("mapping spec is nil")
+	}
+	e.mu.Lock()
+	e.ensureRegistries()
+	e.mu.Unlock()
+	guide := spec.Guide
+	if guide == "" {
+		guide = profiles.GuideCore
+	}
 	profileTarget := spec.Profile
 	if profileTarget == "" {
 		profileTarget = spec.Resource
 	}
-	prof, _, err := e.profiles.ResolveProfile(spec.Guide, spec.Version, profileTarget)
+	prof, _, err := e.profiles.ResolveProfile(guide, spec.Version, profileTarget)
 	if err != nil {
-		// Allow pure base resource fallback if guide has no specific profile registered for this resource
+		// A misspelled/unknown guide must never silently degrade to base R4
+		// validation. Only an unregistered profile on a *known* guide may fall
+		// back to the base resource.
+		if _, guideErr := e.profiles.ResolveGuide(string(guide)); guideErr != nil {
+			return nil, guideErr
+		}
 		if spec.Profile != "" || spec.Resource == "" || errors.Is(err, profiles.ErrAmbiguousProfile) {
 			return nil, err
 		}
@@ -182,18 +272,28 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 func (e *Engine) FromFHIR(mappingName string, fhirResource map[string]any) (map[string]any, error) {
 	spec, ok := e.GetSpec(mappingName)
 	if !ok {
-		return nil, fmt.Errorf("mapping %q is not registered", mappingName)
+		return nil, MissingMappingError(mappingName, e.names())
 	}
 	return e.ReverseTransform(spec, fhirResource)
 }
 
 // ReverseTransform applies the same mapping revision used for inbound validation.
 func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any) (map[string]any, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("mapping spec is nil")
+	}
+	e.mu.Lock()
+	e.ensureRegistries()
+	e.mu.Unlock()
+	guide := spec.Guide
+	if guide == "" {
+		guide = profiles.GuideCore
+	}
 	profileTarget := spec.Profile
 	if profileTarget == "" {
 		profileTarget = spec.Resource
 	}
-	prof, _, _ := e.profiles.ResolveProfile(spec.Guide, spec.Version, profileTarget)
+	prof, _, _ := e.profiles.ResolveProfile(guide, spec.Version, profileTarget)
 
 	out := make(map[string]any)
 	mappedRoots := map[string]bool{

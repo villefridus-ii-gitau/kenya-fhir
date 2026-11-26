@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
 )
 
 // ErrUnmappedClinicalCode is returned when a local code has no approved ConceptMap translation.
@@ -200,10 +202,22 @@ func (*Expansions) ValidateCode(context.Context, string, string) (bool, error) {
 	return false, errors.New("a ValueSet binding is required for the local expansion")
 }
 
+// ensureMaps makes the zero value of Registry usable without a nil-map panic.
+// The caller must hold the write lock.
+func (r *Registry) ensureMaps() {
+	if r.valueSets == nil {
+		r.valueSets = make(map[string]*ValueSet)
+	}
+	if r.conceptMaps == nil {
+		r.conceptMaps = make(map[string]*ConceptMap)
+	}
+}
+
 // RegisterValueSet supplies a local expansion in addition to the published package terminology.
 func (r *Registry) RegisterValueSet(url string, codings []Coding) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.ensureMaps()
 	r.registerValueSet(url, codings)
 	sets := make(map[string]map[[2]string]bool)
 	if r.expansions != nil {
@@ -249,6 +263,7 @@ func (r *Registry) ValidateCodeInValueSet(valueSetURL, code string) (valid bool,
 func (r *Registry) RegisterConceptMap(name, sourceSystem, targetSystem string, entries map[string]Coding) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.ensureMaps()
 	fwd := make(map[string]Coding, len(entries))
 	rev := make(map[string]string, len(entries))
 
@@ -281,11 +296,17 @@ func (r *Registry) Translate(mapName, localCode string) (Coding, error) {
 	defer r.mu.RUnlock()
 	cm, ok := r.conceptMaps[mapName]
 	if !ok {
-		return Coding{}, fmt.Errorf("%w: ConceptMap %q is not registered", ErrUnmappedClinicalCode, mapName)
+		return Coding{}, fmt.Errorf("%w: ConceptMap %q is not registered%s",
+			ErrUnmappedClinicalCode, mapName, suggest.KeyHint(mapName, r.conceptMaps))
 	}
 	coding, ok := cm.Forward[localCode]
 	if !ok {
-		return Coding{}, fmt.Errorf("%w: local code %q not found in ConceptMap %q", ErrUnmappedClinicalCode, localCode, mapName)
+		codes := make([]string, 0, len(cm.Forward))
+		for code := range cm.Forward {
+			codes = append(codes, code)
+		}
+		return Coding{}, fmt.Errorf("%w: local code %q not found in ConceptMap %q%s",
+			ErrUnmappedClinicalCode, localCode, mapName, suggest.Hint(localCode, codes))
 	}
 	return coding, nil
 }

@@ -10,6 +10,47 @@
 /** Canonical module identifier for one of the six Kenya DHA Implementation Guides. */
 export type KenyaGuideID = 'core' | 'eclaims' | 'kps' | 'erx' | 'ems' | 'nccp';
 
+/** Runtime list of valid guide IDs for callers using plain JavaScript. */
+export const KNOWN_GUIDES: readonly KenyaGuideID[] = ['core', 'eclaims', 'kps', 'erx', 'ems', 'nccp'];
+
+function editDistance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  const curr = new Array<number>(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+/** Return a "did you mean" suffix for a mistyped identifier, or ''. */
+function didYouMean(value: unknown, candidates: readonly string[]): string {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  const needle = value.trim().toLowerCase();
+  let best = '';
+  let bestDistance = Infinity;
+  for (const candidate of candidates) {
+    const distance = editDistance(needle, candidate.toLowerCase());
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = candidate;
+    }
+  }
+  const threshold = Math.max(2, Math.min(6, Math.floor(needle.length / 2) + 1));
+  if (!best || bestDistance > threshold) return '';
+  return ` (did you mean '${best}'?)`;
+}
+
+function assertGuide(guide: unknown): asserts guide is KenyaGuideID {
+  if (typeof guide !== 'string' || !KNOWN_GUIDES.includes(guide as KenyaGuideID)) {
+    throw new Error(`Unknown Kenya DHA guide ${JSON.stringify(guide)}${didYouMean(guide, KNOWN_GUIDES)}`);
+  }
+}
+
 /** Publication and build metadata for a Kenya DHA Implementation Guide. */
 export interface GuideDescriptor {
   id: KenyaGuideID;
@@ -140,7 +181,15 @@ export class KenyaFHIRClient {
    * @param baseUrl Base URL without trailing slash (defaults to `http://localhost:8080`).
    */
   constructor(baseUrl: string = 'http://localhost:8080', apiToken?: string) {
-    const endpoint = new URL(baseUrl);
+    if (typeof baseUrl !== 'string' || !baseUrl.trim()) {
+      throw new Error('The engine URL must be a non-empty string');
+    }
+    let endpoint: URL;
+    try {
+      endpoint = new URL(baseUrl);
+    } catch (error) {
+      throw new Error(`Invalid engine URL ${JSON.stringify(baseUrl)}`, { cause: error });
+    }
     const local = ['localhost', '[::1]'].includes(endpoint.hostname) || /^127\.(\d{1,3}\.){2}\d{1,3}$/.test(endpoint.hostname);
     if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
         !(endpoint.protocol === 'https:' || (local && endpoint.protocol === 'http:'))) {
@@ -158,6 +207,7 @@ export class KenyaFHIRClient {
 
   /** List profiles registered for a specific guide (or all guides when omitted). */
   async listProfiles(guide?: KenyaGuideID): Promise<Record<string, unknown>[]> {
+    if (guide !== undefined) assertGuide(guide);
     const qs = guide ? `?guide=${encodeURIComponent(guide)}` : '';
     const data = await this.requestJson<{ profiles: Record<string, unknown>[] }>(`/v1/profiles${qs}`, 'GET');
     return data.profiles || [];
@@ -198,6 +248,7 @@ export class KenyaFHIRClient {
     resource: Record<string, unknown>,
     profile?: string,
   ): Promise<ValidationResult> {
+    assertGuide(guide);
     return this.requestJson<ValidationResult>('/v1/validate', 'POST', { guide, resource, profile });
   }
 
@@ -230,6 +281,16 @@ export class KenyaFHIRClient {
 
   /** Import a predefined route pack (`"all"`, `"core"`, etc.) or custom YAML/JSON RoutePack. */
   async importRoutes(packOrSpec: { pack?: string; guides?: string[]; spec?: string }): Promise<RouteSpec[]> {
+    if (!packOrSpec || typeof packOrSpec !== 'object') {
+      throw new Error('importRoutes requires a pack, guides or spec object');
+    }
+    const validPacks: string[] = [...KNOWN_GUIDES, 'all', 'none'];
+    if (packOrSpec.pack !== undefined && !validPacks.includes(packOrSpec.pack)) {
+      throw new Error(
+        `Unknown predefined route pack ${JSON.stringify(packOrSpec.pack)}${didYouMean(packOrSpec.pack, validPacks)}`,
+      );
+    }
+    for (const guide of packOrSpec.guides || []) assertGuide(guide);
     const data = await this.requestJson<{ imported: RouteSpec[] }>('/v1/routes/import', 'POST', packOrSpec);
     return data.imported || [];
   }
@@ -239,12 +300,22 @@ export class KenyaFHIRClient {
     routeIdOrPath: PredefinedRouteID | string,
     payload: Record<string, unknown>,
   ): Promise<T> {
-    const resolved =
-      routeIdOrPath in PREDEFINED_ROUTES
-        ? PREDEFINED_ROUTES[routeIdOrPath as PredefinedRouteID]
-        : routeIdOrPath.startsWith('/')
-          ? routeIdOrPath
-          : `/${routeIdOrPath}`;
+    if (typeof routeIdOrPath !== 'string' || !routeIdOrPath.trim()) {
+      throw new Error('A route ID or path is required');
+    }
+    let resolved: string;
+    if (routeIdOrPath in PREDEFINED_ROUTES) {
+      resolved = PREDEFINED_ROUTES[routeIdOrPath as PredefinedRouteID];
+    } else if (routeIdOrPath.startsWith('/')) {
+      resolved = routeIdOrPath;
+    } else {
+      const hint = didYouMean(routeIdOrPath, Object.keys(PREDEFINED_ROUTES));
+      if (hint) {
+        throw new Error(`Unknown predefined route ${JSON.stringify(routeIdOrPath)}${hint}`);
+      }
+      // Allow custom non-predefined paths (e.g. "v1/custom/route").
+      resolved = `/${routeIdOrPath}`;
+    }
     return this.requestJson<T>(resolved, 'POST', payload);
   }
 
