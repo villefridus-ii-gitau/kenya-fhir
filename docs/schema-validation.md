@@ -1,127 +1,249 @@
-# Schema & Conformance Validation Guide
+# Schema and conformance validation (understanding the report)
 
-`kenya-fhir` provides four complementary layers of schema and conformance validation:
+**Validation** means checking a FHIR resource against the rules published for a
+Kenya DHA guide: which fields must exist, how many times they may appear, which
+codes are allowed, and how references inside Bundles must resolve.
 
-1. **FHIR R4 Resource & Bundle Validation** (`validation.Validator`)
-2. **Mapping Specification Schema Validation** (`examples/schemas/mapping-spec.schema.json`)
-3. **Mode B Source Database Schema Discovery** (`sources.Connector.DiscoverSchema`)
-4. **DHA Package Auditing & Upgrade Impact Detection** (`profiles.PackageManager`, `profiles.DiffProfiles`)
+If this is a new topic, read the [glossary](glossary.md) first.
 
 ---
 
-## 1. FHIR R4 Resource & Bundle Validation
+## 1. What actually gets checked
 
-The native validator loads the published FHIR R4 4.0.1 StructureDefinitions, extensions and terminology from the selected guide’s archive. It checks base resource structure, profile cardinality, slicing, fixed and pattern values, FHIRPath invariants and terminology bindings. Each guide has its own validation context because the publishers reuse some terminology URLs with different contents. A local application ConceptMap translates source codes during mapping. Published ValueSets determine whether the resulting coding meets a profile binding. [DHA Core Patient](https://fhir.dha.go.ke/ig/core/StructureDefinition-kenya-core-patient.html)
+The library uses the official FHIR R4 4.0.1 definitions together with the
+selected guide's package. It checks:
 
-Select a profile by ID or canonical URL, including a version suffix when required. The validator also reads `meta.profile`. To check a supporting resource that makes no national conformance claim, pass its base canonical explicitly, for example `http://hl7.org/fhir/StructureDefinition/Patient`. The result identifies that base profile. When multiple profiles apply to a resource type such as an EMS Observation, supply the intended profile explicitly. Bundles are checked for entry structure, declared entry profiles and internal UUID references. A validation error makes `valid` false. Warnings and information include draft guide status and the publisher’s `notForPublication` flag.
+- the basic FHIR resource structure (`resourceType`, required fields);
+- profile rules: cardinality, fixed values, slices and extensions;
+- FHIRPath invariants (cross-field rules the guide declares);
+- terminology bindings using bundled ValueSets and your approved ConceptMaps;
+- Bundle entry structure, declared entry profiles, and `urn:uuid:` references
+  that must point at another entry in the same Bundle.
 
-### Installing the pinned dependencies
+Validation is **local**: no definitions are downloaded at runtime and no patient
+data is transmitted. Each guide has its own context because publishers reuse
+some terminology URLs with different contents.
 
-```bash
-python3 scripts/prepare_fhir_packages.py .dha-cache/hl7
-export KENYA_FHIR_PACKAGE_CACHE="$PWD/.dha-cache/hl7"
-```
-
-For an offline installation, supply `--archives DIR` with the locked `name#version.tgz` files. Use a cache prepared by a trusted build and mount it read-only in the application. In Go, `engine.Config.PackageCache` overrides the environment setting. Dependencies are loaded on first use of a guide.
-
-| Reported dependency mode | Definitions used |
-|---|---|
-| `pinned-cache` | The selected DHA package and its locked HL7 and DICOM dependencies. A missing or incomplete package returns `PACKAGE_UNAVAILABLE`. |
-| `embedded-r4` | The selected DHA package and the R4 definitions embedded in the native engine. This supports local development without the external package cache. |
-
-A required binding that the terminology engine reports as unresolved produces an error. A Go application with an authorized external ValueSet expansion can register its exact canonical and system/code pairs through `adapter.Terminology().RegisterValueSet` before serving requests. Each adapter keeps those additions private. Checking terminology licensing and verifying identifiers against live national registries are deployment concerns. A successful result describes the supplied resource and the installed artifacts. [Dependency lock](../profiles/dependency-lock.json)
-
-Reuse a long-lived adapter. To move guide loading out of the first request, call `adapter.Validator().PrepareGuide(ctx, guide, version)` at startup or run `serve --warm-guides core,eclaims` with the guides your service uses. The Go, Python and HTTP interfaces use the same local conformance engine. Use `ValidateContext` to propagate Go request cancellation. The benchmarks measure repeated Kenya Core Patient validation and strict eClaims transformation after each guide has loaded.
-
-```bash
-go test -p 1 -run '^$' -bench '^(BenchmarkKenyaCorePatient|BenchmarkKenyaEClaimsTransform)$' -benchmem -benchtime=2s -count=3 ./validation ./engine
-```
-
-With the pinned cache, Go 1.27.4 and an Intel Core i5-8500 on Linux/amd64, the median of three runs was 0.250 ms for a Kenya Core Patient validation and 1.321 ms for a strict eClaims transformation. They allocated approximately 74 KiB and 451 KiB per operation, respectively. These single-process benchmarks exclude guide startup, database access and network latency.
-
-On the same host the standalone server started with `--strict --warm-guides core` and served authenticated HTTPS on loopback. Four persistent connections submitted the supplied `valid_patient_fhir.json` to `/v1/validate`. All 6,000 timed requests validated. Across three runs of 2,000 requests, median throughput was 2,907 requests per second and the median of the three 95th-percentile latencies was 2.24 ms. A fresh process reached authenticated readiness in 2.06 seconds with the dependency files already in the OS cache. Peak server resident memory was 351 MiB with Core loaded. Additional guides and larger Bundles have different memory and latency costs.
-
-### Checks against the publisher examples
-
-The package inventory test resolves every resource profile and extension by canonical and version and verifies its snapshot. The example sweep uses the profile specified in the official guide or the example’s `meta.profile`. Supporting examples that declare neither use their base FHIR R4 profile.
-
-```bash
-python3 scripts/check_fhir_examples.py --cli ./bin/kenya-fhir --details
-```
-
-The following results use the pinned packages with no additional local terminology expansions. The script exits with an error if an example’s expected outcome changes, a documented terminology issue changes, or the validator loads a different dependency mode.
-
-| Guide | Accepted | Labeled invalid and rejected | Other examples rejected |
-|---|---:|---:|---:|
-| Core | 33 | 0 | 2 |
-| eClaims | 31 | 0 | 8 |
-| EMS | 19 | 6 | 0 |
-| eRx | 19 | 8 | 2 |
-| KPS | 31 | 0 | 0 |
-| NCCP | 55 | 0 | 0 |
-| **Total** | **188** | **14** | **12** |
-
-All 14 examples labeled invalid produced conformance errors. Two Core examples require external terminology for a Condition or DocumentReference. Eight eClaims examples contain item codings that fail their required ValueSet binding. Two eRx examples give a display for a substitution code that differs from the published CodeSystem. The sweep reports the affected example names and issue codes. [DHA guides and published packages](https://fhir.dha.go.ke/ig/core/)
-
-Convert any `ValidationResult` into a standard FHIR R4 `OperationOutcome`:
+### A minimal example
 
 ```go
-valRes := adapter.Validate(resource, "kenya-core-patient")
-outcome := validation.ToOperationOutcome(valRes)
+result, err := kenyafhir.ValidateJSON(fhirJSON, kenyafhir.WithGuide(kenyafhir.GuideCore))
+if err != nil {
+    return err
+}
+if !result.Valid {
+    for _, issue := range result.Issues {
+        fmt.Printf("%s %s: %s\n", issue.Severity, issue.Code, issue.Message)
+    }
+}
 ```
 
-Or via CLI:
+Or from the command line:
 
 ```bash
 ./bin/kenya-fhir validate \
   --guide core \
   --profile kenya-core-patient \
   --input ./examples/data/valid_patient_fhir.json
+# exit code 0 = valid, 2 = validation errors, 1 = usage/IO error
 ```
 
-Exit codes: `0` when valid, `2` when validation finds one or more errors, `1` on usage/IO error.
-
 ---
 
-## 2. Mapping Specification Schema (`mapping-spec.schema.json`)
+## 2. How to read a `ValidationResult`
 
-The JSON Schema at [`examples/schemas/mapping-spec.schema.json`](../examples/schemas/mapping-spec.schema.json) formally describes valid YAML/JSON mapping files (`name`, `guide`, `version`, `resource`, `profile`, `id_field`, `preserve_unmapped`, `defaults`, `fields`, `target`, `targets`, `transform`, `system`, `concept_map`, `reference_resource`, `default`, `required`).
-
-The integration test `TestMappingSpecsConformToSchema` in [`tests/integration_test.go`](../tests/integration_test.go) verifies every YAML mapping in `examples/mappings/` against these schema rules and confirms each resolves to a registered Kenya DHA guide/profile.
-
----
-
-## 3. Source Database Schema Discovery (Mode B)
-
-Before authoring mappings for an existing PostgreSQL, MySQL, MongoDB, or CSV/JSON dataset, inspect its columns/fields using `DiscoverSchema`:
-
-```go
-schemas, err := connector.DiscoverSchema(ctx)
-for _, tbl := range schemas {
-    fmt.Println(tbl.Name, tbl.Columns)
+```json
+{
+  "valid": true,
+  "guide": "core",
+  "guide_version": "1.0.0",
+  "guide_status": "active",
+  "build_maturity": "ci-local-build",
+  "dependency_mode": "embedded-r4",
+  "profile_url": "https://fhir.dha.go.ke/core/StructureDefinition/kenya-core-patient",
+  "issues": [
+    { "severity": "information", "code": "CI_BUILD_NOTICE", "message": "..." }
+  ]
 }
 ```
 
-- The SQL connector scopes metadata discovery to the configured schema. The default is `public` for PostgreSQL and the connection’s current database or schema for MySQL, SQL Server and Oracle. It uses the SQLite catalog for attached databases and Oracle’s `ALL_TAB_COLUMNS` for Oracle.
-- **NoSQL (`sources/nosql`)**: Lists collections and samples documents to infer field names and Go types.
-- **Generic (`sources/generic`)**: Inspects loaded JSON/CSV collections.
+| Field | Meaning |
+|---|---|
+| `valid` | `false` only when at least one **error**-level issue exists. Warnings do not make a resource invalid. |
+| `guide`, `guide_version` | Which guide and version were actually used. |
+| `guide_status` | `active` or `draft`. Draft guides also add a warning issue. |
+| `build_maturity` | `ci-local-build` means the published archive is a build artifact; expect the `CI_BUILD_NOTICE`. |
+| `dependency_mode` | `embedded-r4` or `pinned-cache` (see below). |
+| `profile_url` | The canonical URL of the profile used. |
+| `issues` | The detailed findings, each with `severity`, `code`, optional `path` and a message. |
+
+Common issue codes:
+
+| Code | Meaning / what to do |
+|---|---|
+| `REQUIRED_FIELD_MISSING` | A mandatory element is absent or empty. Add it to your mapping or input data. |
+| `INVALID_DATE_FORMAT` | A date such as `birthDate` is not a valid FHIR date. Check your `date` transform. |
+| `TERMINOLOGY_BINDING_ERROR` | A code is not in the required ValueSet. Use an approved ConceptMap entry. |
+| `PROFILE_RESOLUTION_ERROR` | The guide/profile could not be found. The message includes a `did you mean` hint for typos. |
+| `RESOURCE_TYPE_MISMATCH` | You selected a profile for a different resource type. |
+| `UNRESOLVED_BUNDLE_REFERENCE` | A `urn:uuid:` reference has no matching Bundle entry. |
+| `PACKAGE_UNAVAILABLE` | The pinned cache is missing files, or the selected guide has no package. |
+
+Convert any report to a standard FHIR `OperationOutcome`:
+
+```go
+outcome := kenyafhir.ToOperationOutcome(result)
+```
 
 ---
 
-## 4. Official DHA Package Auditing & Upgrade Diffing
+## 3. Embedded definitions vs the pinned cache
 
-Verify official `package.tgz` checksums and detect upstream canonical mismatches without altering official definitions:
+There are two dependency modes:
+
+| Mode | When it is used | What it means |
+|---|---|---|
+| `embedded-r4` | Default | The selected DHA guide plus FHIR R4 definitions embedded in the engine. Good for development and tests. |
+| `pinned-cache` | You set `KENYA_FHIR_PACKAGE_CACHE` or `Config.PackageCache` | The selected guide plus its SHA-256-verified HL7/DICOM dependencies. Required for production exchange. |
+
+Prepare the cache once on a trusted build or deployment host:
 
 ```bash
-./bin/kenya-fhir audit-package --guide core --online --cache .dha-cache
+python3 scripts/prepare_fhir_packages.py .dha-cache/hl7
+export KENYA_FHIR_PACKAGE_CACHE="$PWD/.dha-cache/hl7"
+```
+
+For an offline host, pass `--archives DIR` with the locked `name#version.tgz`
+files. Mount the resulting directory read-only in your application. The lock
+file is [`profiles/dependency-lock.json`](../profiles/dependency-lock.json); the
+installer verifies every SHA-256 digest before extraction.
+
+In Go you can override the environment variable per adapter:
+
+```go
+adapter, err := kenyafhir.NewAdapter(kenyafhir.Config{
+    Guide:        kenyafhir.GuideCore,
+    PackageCache: "/opt/kenya-fhir/hl7",
+})
+```
+
+Dependencies load on first use of a guide. To avoid that work in the first
+request, warm the guides at startup:
+
+```go
+err := adapter.Validator().PrepareGuide(ctx, kenyafhir.GuideCore, "")
+```
+
+```bash
+./bin/kenya-fhir serve --warm-guides core,eclaims --strict
+```
+
+---
+
+## 4. Strict mode: report or error?
+
+By default, transformation returns a result *and* a validation report. You
+decide what to do with errors.
+
+With strict mode, errors become returned errors:
+
+| Language | How to enable |
+|---|---|
+| Go one-shot | `kenyafhir.Transform(mapping, record, kenyafhir.WithStrictValidation(true))` |
+| Go adapter | `kenyafhir.Config{StrictValidation: true}` |
+| Python | `FHIRAdapter(..., strict=True)` |
+| HTTP CLI | `serve --strict` |
+| Imported route | Set `strict: true` on the route spec |
+
+`FromFHIR` can validate before reverse mapping: pass `strict=true` in the HTTP
+body, set the adapter option, or call `FromFHIRContext` with `strict=true`.
+
+---
+
+## 5. The four validation layers
+
+This library has four kinds of checking. Beginners usually need only the first
+two.
+
+### Layer 1 — FHIR resources and Bundles
+
+What this document covers above. Use `Validate`, `ValidateJSON`,
+`ValidateResource`, `ValidateBundle` or the HTTP `/v1/validate` endpoint.
+
+### Layer 2 — Mapping specification schema
+
+Mapping files can be checked against
+[`examples/schemas/mapping-spec.schema.json`](../examples/schemas/mapping-spec.schema.json).
+The test `TestMappingSpecsConformToSchema` in
+[`tests/integration_test.go`](../tests/integration_test.go) checks every bundled
+mapping. At runtime, `ParseMapping` also verifies paths, allowed transforms,
+required `name`, and that `resource` or `profile` is present.
+
+### Layer 3 — Source database schema discovery (Mode B)
+
+Before writing a mapping for an existing database, look at the real columns:
+
+```go
+schemas, err := connector.DiscoverSchema(ctx)
+for _, table := range schemas {
+    fmt.Println(table.Name, table.Columns)
+}
+```
+
+The SQL connector reads the database catalog (scope: `public` for PostgreSQL by
+default; current database/schema for MySQL, SQL Server and Oracle; SQLite catalog
+for SQLite). The NoSQL connector samples documents; the generic connector
+inspects loaded CSV/JSON collections. The `verify` runner uses this to warn you
+when your mapping expects a column that does not exist.
+
+### Layer 4 — Official package auditing and upgrade impact
+
+`PackageManager` verifies SHA-256 checksums and reports upstream anomalies
+without modifying official resources:
+
+```bash
+./bin/kenya-fhir audit-package --guide core
 ./bin/kenya-fhir audit-package --guide erx --online --cache .dha-cache
 ```
 
-Detect breaking schema changes when upgrading a DHA guide version:
+When a guide is upgraded, compare profiles and find affected mappings:
 
 ```go
 changes := profiles.DiffProfiles(oldProfile, newProfile)
 impacts := adapter.CheckGuideUpgrade(newProfile)
 ```
 
-`DiffProfiles` flags `ADDED_MANDATORY`, `CARDINALITY_TIGHTENED`, `BINDING_CHANGED` (`Breaking: true`), and `REMOVED_ELEMENT`.
+Changes are labelled `ADDED_MANDATORY`, `CARDINALITY_TIGHTENED`,
+`BINDING_CHANGED` (all breaking) and `REMOVED_ELEMENT`.
+
+---
+
+## 6. Troubleshooting checklist
+
+| Symptom | Likely cause / fix |
+|---|---|
+| `valid: false` with `REQUIRED_FIELD_MISSING` | Add the field to your input record or mapping; check `required: true` rules. |
+| `PROFILE_RESOLUTION_ERROR` mentioning a typo | Use the suggested guide/profile name. Guide aliases such as `fhir.kenyaClaimsIG` are accepted. |
+| `PACKAGE_UNAVAILABLE` | Your `KENYA_FHIR_PACKAGE_CACHE` is incomplete. Re-run the preparation script or unset the variable to use embedded definitions for development. |
+| Everything is a warning, `valid: true` | Draft or CI-build notices are informational. Check `guide_status` and `build_maturity`. |
+| Ambiguous profile for an EMS Observation | Set `profile` explicitly in the mapping or validation request. |
+| A required binding fails | Register the exact system/code pair with `adapter.Terminology().RegisterValueSet(...)` if you are licensed to use it, or fix the source code. |
+| First request is slow | Warm the guides at startup (see above). |
+
+---
+
+## Performance notes (optional)
+
+The benchmark command below measures repeated Core Patient validation and strict
+eClaims transformation after guides are loaded:
+
+```bash
+go test -p 1 -run '^$' -bench '^(BenchmarkKenyaCorePatient|BenchmarkKenyaEClaimsTransform)$' \
+  -benchmem -benchtime=2s -count=3 ./validation ./engine
+```
+
+Reference numbers from the maintainers' machine (Go 1.27.4, Intel Core i5-8500,
+Linux/amd64, pinned cache): about 0.250 ms and 74 KiB per Core validation, and
+1.321 ms and 451 KiB per strict eClaims transformation. These exclude startup,
+database access and network time, so measure your own workload before sizing
+hardware.

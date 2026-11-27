@@ -1,70 +1,131 @@
-# CLI & HTTP REST API Reference
+# CLI and HTTP REST API (step by step)
 
-## CLI (`kenya-fhir`)
-
-Build the binary:
+This guide assumes you have built the tool once:
 
 ```bash
 go build -o bin/kenya-fhir ./cli
 ```
 
-### Subcommands
-
-| Command | Purpose |
-|---|---|
-| `kenya-fhir guides` | Print metadata, versions, statuses, dependencies, and SHA-256 hashes for all 6 DHA IGs. |
-| `kenya-fhir profiles --guide <id>` | List profiles registered for `core`, `eclaims`, `kps`, `erx`, `ems`, or `nccp` (or `""` for all). |
-| `kenya-fhir routes [--pack all\|core\|...] [--routes-file <file>]` | List built-in and predefined DHA routes or validate a custom YAML/JSON route pack. |
-| `kenya-fhir verify [--suite <file> \| --route <id>] [--db-dialect ...] [--db-dsn ...]` | Connect to SQLite/PostgreSQL/MySQL or CSV/JSON, execute HTTP API routes, and verify outputs against expectations. |
-| `kenya-fhir audit-package --guide <id> [--online] [--cache .dha-cache]` | Audit offline embedded metadata or download, SHA-256 verify, and audit a live `package.tgz` from `fhir.dha.go.ke`. |
-| `kenya-fhir to-fhir --guide <id> --mappings <dir> --mapping <name> --input <file.json>` | Transform a JSON application record into a validated FHIR R4 resource. |
-| `kenya-fhir from-fhir --guide <id> --mappings <dir> --mapping <name> --input <fhir.json>` | Reverse-map a FHIR R4 JSON resource back to application fields. |
-| `kenya-fhir validate --guide <id> [--version v] [--profile p] --input <fhir.json>` | Validate a FHIR resource or Bundle (exits `0` if valid, `2` if invalid). |
-| `kenya-fhir structuremap --mappings <dir> --mapping <name>` | Export a mapping spec as an HL7 FHIR R4 `StructureMap` JSON resource. |
-| `kenya-fhir serve [--addr 127.0.0.1:8080] [--strict] [--mappings ./examples/mappings] [--guide core]` | Start the HTTP REST API and Studio UI. |
+From the repository root you can also run commands with `go run ./cli …` while
+developing. New words? See the [glossary](glossary.md).
 
 ---
 
-## HTTP REST API
+## Part 1 — The command-line tool
 
-Start the server:
+### Your first two commands
 
 ```bash
-./bin/kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings
+# See the six guides the library knows about
+./bin/kenya-fhir guides
+
+# Turn a plain patient record into a FHIR Patient
+./bin/kenya-fhir to-fhir \
+  --guide core \
+  --mappings ./examples/mappings \
+  --mapping patient_mapping \
+  --input ./examples/sample_patient.json
 ```
 
-For a network listener, provide `--tls-cert`, `--tls-key`, and a secret through `KENYA_FHIR_API_TOKEN`. Clients send `Authorization: Bearer <token>`. The standalone token authorizes the entire API. For per-user permissions, mount the handler behind the application’s authorization middleware. Use `--strict` to reject invalid transformations and set `KENYA_FHIR_PACKAGE_CACHE` on the server to the prepared dependency directory.
+The second command prints JSON with two top-level keys:
 
-Use `--warm-guides core,eclaims` or `--warm-guides all` to load the selected guides before listening. Startup fails if the configured dependency cache is incomplete.
+```json
+{
+  "resource": { "resourceType": "Patient", "id": "P10023", "...": "..." },
+  "validation": { "valid": true, "guide": "core", "issues": ["..."] }
+}
+```
 
-The server accepts one JSON value per request with a 4 MiB body limit. It bounds concurrent requests and responds with HTTP 503 and `Retry-After` when busy. Go integrations can set `MountOptions.MaxConcurrentRequests` to match their CPU and memory budget. Patient responses carry `Cache-Control: no-store`.
+`resource` is the transformed FHIR object. `validation` explains whether it
+passed the guide's rules. If you mistype `--guide coree`, the command stops with
+`did you mean "core"?` instead of silently using a different guide.
 
-Open `http://localhost:8080/ui/` in a browser for the Studio UI, or call the JSON endpoints below:
+### All commands at a glance
 
-### `GET /health`
+| Command | Purpose | Common flags |
+|---|---|---|
+| `guides` | List the six guides, versions, statuses, dependencies and hashes | — |
+| `profiles` | List profiles for a guide (or all guides) | `--guide core` |
+| `routes` | List built-in and predefined routes, or validate your own route file | `--pack all`, `--routes-file f.yaml` |
+| `to-fhir` | Application JSON → validated FHIR resource | `--guide`, `--mappings`, `--mapping`, `--input`, `--strict` |
+| `from-fhir` | FHIR JSON → application fields | `--guide`, `--mappings`, `--mapping`, `--input`, `--strict` |
+| `validate` | Check a FHIR resource or Bundle | `--guide`, `--profile`, `--version`, `--input` |
+| `validate-stream` | Check one JSON request per stdin line (used by the Python SDK) | — |
+| `structuremap` | Export a mapping as a FHIR `StructureMap` | `--mappings`, `--mapping` |
+| `audit-package` | Inspect or download and verify an official guide package | `--guide`, `--online`, `--cache` |
+| `verify` | Run real records through routes and check expected output | `--suite`, `--route`, `--data-file`, `--round-trip` |
+| `serve` | Start the HTTP API and Studio UI | `--addr`, `--strict`, `--mappings`, `--routes`, `--warm-guides` |
+
+### A conversion round trip
+
+```bash
+# 1. Transform and keep the FHIR output
+./bin/kenya-fhir to-fhir --guide core --mappings ./examples/mappings \
+  --mapping patient_mapping --input ./examples/sample_patient.json \
+  > result.json
+
+# 2. Extract just the resource (requires jq)
+jq '.resource' result.json > patient.fhir.json
+
+# 3. Validate it explicitly
+./bin/kenya-fhir validate --guide core --profile kenya-core-patient \
+  --input patient.fhir.json
+# exit code: 0 valid, 2 invalid, 1 usage/IO error
+
+# 4. Convert it back to application fields
+./bin/kenya-fhir from-fhir --guide core --mappings ./examples/mappings \
+  --mapping patient_mapping --input patient.fhir.json
+```
+
+### Start a local server
+
+```bash
+./bin/kenya-fhir serve \
+  --addr 127.0.0.1:8080 \
+  --mappings ./examples/mappings \
+  --routes all \
+  --warm-guides core \
+  --strict
+```
+
+Open `http://localhost:8080/ui/` for the Studio UI, or keep using `curl` as
+below. `--routes all` imports the ready-made domain paths described in
+[routes and verification](routes-and-testing.md).
+
+**Exposing it beyond your own machine:** supply `--tls-cert`, `--tls-key` and set
+`KENYA_FHIR_API_TOKEN`. The CLI refuses a non-loopback listener without both.
+Clients then send `Authorization: Bearer <token>`. Remote configuration changes
+(`POST /v1/mappings`, `POST /v1/routes/import`) additionally require
+`--allow-config-writes`.
+
+---
+
+## Part 2 — The HTTP API
+
+All examples assume the server above is running on port 8080. Requests and
+responses are JSON; response bodies carry `Cache-Control: no-store`.
+
+### Check it is alive
+
 ```bash
 curl -s http://localhost:8080/health
+# {"status":"ok","service":"kenya-fhir"}
 ```
 
-### `GET /v1/guides` and `GET /v1/profiles?guide=core`
+### Discover what is available
+
 ```bash
 curl -s http://localhost:8080/v1/guides
 curl -s "http://localhost:8080/v1/profiles?guide=eclaims"
-```
-
-### `GET /v1/mappings` and `POST /v1/mappings`
-
-Registration requires `serve --allow-config-writes` or `MountOptions.AllowConfigurationWrites`. Imported route configuration uses the same setting.
-
-```bash
+curl -s http://localhost:8080/v1/routes
 curl -s http://localhost:8080/v1/mappings
-
-curl -s -X POST http://localhost:8080/v1/mappings \
-  -H 'Content-Type: application/json' \
-  -d '{"spec":"name: custom_patient\nguide: core\nresource: Patient\nfields:\n  id:\n    target: id\n"}'
 ```
 
-### `POST /v1/transform/to-fhir`
+A mistyped guide (`?guide=coree`) returns HTTP 400 with a `did you mean "core"?`
+message instead of an empty list.
+
+### Transform a record
+
 ```bash
 curl -s -X POST http://localhost:8080/v1/transform/to-fhir \
   -H 'Content-Type: application/json' \
@@ -80,21 +141,28 @@ curl -s -X POST http://localhost:8080/v1/transform/to-fhir \
   }'
 ```
 
-### `POST /v1/transform/from-fhir`
+The body is `{"resource": {...}, "validation": {...}}`. With `--strict`, an
+invalid result returns HTTP 422 and an error message.
+
+### Reverse-map a FHIR resource
+
 ```bash
 curl -s -X POST http://localhost:8080/v1/transform/from-fhir \
   -H 'Content-Type: application/json' \
-  -d '{"mapping":"patient_mapping","resource":{"resourceType":"Patient","id":"P10023","gender":"female"}}'
+  -d '{"mapping":"patient_mapping","resource":{"resourceType":"Patient","id":"P10023","gender":"female"},"strict":false}'
+# {"data": {"patient_id": "P10023", ...}}
 ```
 
-### `POST /v1/validate`
+### Validate a resource or Bundle
+
 ```bash
 curl -s -X POST http://localhost:8080/v1/validate \
   -H 'Content-Type: application/json' \
-  -d @<(jq -n --slurpfile r examples/data/valid_patient_fhir.json '{guide:"core",profile:"kenya-core-patient",resource:$r[0]}')
+  -d '{"guide":"core","profile":"kenya-core-patient","resource":{"resourceType":"Patient","id":"P1"}}'
 ```
 
-### `POST /v1/bundle`
+### Compose a Bundle
+
 ```bash
 curl -s -X POST http://localhost:8080/v1/bundle \
   -H 'Content-Type: application/json' \
@@ -103,12 +171,74 @@ curl -s -X POST http://localhost:8080/v1/bundle \
     "use_uuids": true,
     "resolve_refs": true,
     "items": [
-      {"MappingName":"patient_mapping","Record":{"patient_id":"P10023","sha_number":"SHA-900123","full_name":"Jane Wanjiku","birth_date":"1995-06-10","gender":"female"}}
+      {
+        "MappingName": "patient_mapping",
+        "Record": {"patient_id": "P10023", "sha_number": "SHA-900123", "full_name": "Jane Wanjiku", "birth_date": "1995-06-10", "gender": "female"},
+        "Method": "POST"
+      }
     ]
   }'
 ```
 
-### `GET /v1/structuremap?mapping=patient_mapping`
+Use exactly one of `Resource` (a ready FHIR object), `MappingName` (a mapping you
+already registered), or `Mapping` (inline YAML/JSON with `Record`). Supported
+Bundle types are `transaction`, `transaction-response`, `batch`, `batch-response`,
+`document`, `message`, `collection`, `history` and `searchset`; entry methods are
+`POST` and `PUT`. Mistyped values return HTTP 422 with a suggestion.
+
+### Register a mapping or import routes (needs `--allow-config-writes`)
+
+```bash
+curl -s -X POST http://localhost:8080/v1/mappings \
+  -H 'Content-Type: application/json' \
+  -d '{"spec":"name: custom_patient\nguide: core\nresource: Patient\nfields:\n  id:\n    target: id\n"}'
+
+curl -s -X POST http://localhost:8080/v1/routes/import \
+  -H 'Content-Type: application/json' \
+  -d '{"pack":"all"}'
+```
+
+### Export a StructureMap and run verification
+
 ```bash
 curl -s "http://localhost:8080/v1/structuremap?mapping=patient_mapping"
+curl -s -X POST http://localhost:8080/v1/verify/run \
+  -H 'Content-Type: application/json' \
+  -d '{"cases":[{"route_id":"core.patient.to_fhir","records":[{"patient_id":"P1"}]}]}'
 ```
+
+### Endpoint reference
+
+| Method | Path | Body / query | Result |
+|---|---|---|---|
+| GET | `/health` | — | `{status: "ok"}` |
+| GET | `/v1/guides` | — | All six guide descriptors |
+| GET | `/v1/profiles` | `?guide=core` | Profiles (all guides when omitted) |
+| GET | `/v1/mappings` | — | Registered mapping specs |
+| POST | `/v1/mappings` | `{"spec": "YAML/JSON"}` | Register a mapping |
+| GET | `/v1/routes` | — | Built-in and imported routes |
+| POST | `/v1/routes/import` | `{"pack":"all"}`, `{"guides":[...]}` or `{"spec":"..."}` | Import routes |
+| POST | `/v1/transform/to-fhir` | `{"mapping":..., "record":{...}}` | Resource + validation |
+| POST | `/v1/transform/from-fhir` | `{"mapping":..., "resource":{...}, "strict":false}` | `{"data": {...}}` |
+| POST | `/v1/validate` | `{"guide":..., "version":..., "profile":..., "resource":{...}}` | Validation report |
+| POST | `/v1/bundle` | Bundle options and `items` | Bundle + validation |
+| GET | `/v1/structuremap` | `?mapping=patient_mapping` | FHIR StructureMap |
+| POST | `/v1/verify/run` | Verification suite | Verification report |
+| GET | `/ui/` | — | Studio UI |
+
+### Status codes and error shapes
+
+| Code | Meaning |
+|---|---|
+| 200 / 201 | Success / resource created |
+| 400 | Bad JSON or bad input (including mistyped guides and route packs) |
+| 403 | Cross-origin request denied, or configuration writes disabled |
+| 404 | Unknown route. The JSON body includes `suggestion` when a similar path exists. |
+| 405 | Wrong HTTP method; an `Allow` or `allowed_methods` field may be present |
+| 413 | Request body exceeds 4 MiB |
+| 422 | Transformation or validation failed |
+| 503 | Server busy (`Retry-After: 1`) or adapter not configured |
+
+Errors are JSON: `{"error": "..."}`. Request bodies are limited to one JSON
+value of at most 4 MiB, responses to patient data carry no caching, and unknown
+paths try to help you fix the typo.
