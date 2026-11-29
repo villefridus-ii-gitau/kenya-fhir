@@ -14,10 +14,10 @@ import (
 	"net/http/httptest"
 	"os"
 
-	"github.com/kenya-fhir/kenya-fhir/exchange"
-	kenyafhir "github.com/kenya-fhir/kenya-fhir/sdk/go"
-	"github.com/kenya-fhir/kenya-fhir/sources"
-	"github.com/kenya-fhir/kenya-fhir/sources/generic"
+	"github.com/mwangigitau/kenya-fhir/exchange"
+	kenyafhir "github.com/mwangigitau/kenya-fhir/sdk/go"
+	"github.com/mwangigitau/kenya-fhir/sources"
+	"github.com/mwangigitau/kenya-fhir/sources/generic"
 )
 
 func main() {

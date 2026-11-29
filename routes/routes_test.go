@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/kenya-fhir/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/profiles"
 )
 
 func TestPredefinedPacksAndValidation(t *testing.T) {

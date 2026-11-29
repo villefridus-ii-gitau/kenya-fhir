@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path"
 	"runtime"
@@ -33,11 +32,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kenya-fhir/kenya-fhir/engine"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/routes"
-	"github.com/kenya-fhir/kenya-fhir/ui"
-	"github.com/kenya-fhir/kenya-fhir/verify"
+	"github.com/mwangigitau/kenya-fhir/engine"
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/routes"
+	"github.com/mwangigitau/kenya-fhir/ui"
+	"github.com/mwangigitau/kenya-fhir/verify"
 )
 
 // MountOptions configures mounting the Kenya FHIR server and predefined routes
@@ -46,7 +46,7 @@ type MountOptions struct {
 	Prefix                   string   // Optional URL prefix such as "/api/fhir"
 	PredefinedGuides         []string // Guide packs to import (e.g. ["all"] or ["core", "eclaims"])
 	RoutesFile               string   // Optional YAML/JSON RoutePack file path
-	AllowConfigurationWrites bool     // Allow HTTP clients to change mappings and routes.
+	AllowConfigurationWrites bool     // Allow HTTP configuration changes and inline Bundle mappings.
 	AllowSourceVerification  bool     // Allow verification to read an imported route's configured source table.
 	MaxConcurrentRequests    int      // Maximum active requests. Zero uses up to eight CPU slots.
 	EnableUI                 bool     // Serve Studio UI at / and /ui/ (default false if omitted unless configured)
@@ -115,12 +115,26 @@ func Mount(mux *http.ServeMux, adapter *engine.FHIRAdapter, opts MountOptions) (
 	if err := validateMountPrefix(prefix); err != nil {
 		return nil, err
 	}
-	if prefix == "" {
-		mux.Handle("/", srv)
-	} else {
-		mux.Handle(prefix+"/", http.StripPrefix(prefix, srv))
+	var handler http.Handler = srv
+	if prefix != "" {
+		handler = http.StripPrefix(prefix, srv)
+	}
+	if err := mountHandler(mux, prefix+"/", handler); err != nil {
+		return nil, err
 	}
 	return srv, nil
+}
+
+// ServeMux.Handle reports conflicts by panicking. Keep Mount's error contract
+// when registering on a caller-owned mux.
+func mountHandler(mux *http.ServeMux, pattern string, handler http.Handler) (err error) {
+	defer func() {
+		if conflict := recover(); conflict != nil {
+			err = fmt.Errorf("mounting HTTP routes at %q: %v", pattern, conflict)
+		}
+	}()
+	mux.Handle(pattern, handler)
+	return nil
 }
 
 // validateMountPrefix rejects prefixes that would make http.ServeMux panic or
@@ -142,8 +156,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "server is not initialized; use NewServer or Mount")
 		return
 	}
-	if r == nil {
-		writeError(w, http.StatusBadRequest, "request is nil")
+	if r == nil || r.URL == nil {
+		writeError(w, http.StatusBadRequest, "request URL is required")
 		return
 	}
 	if r.URL.Path != routes.PathHealth {
@@ -181,6 +195,9 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength > maxRequestBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return
+	}
+	if r.Body == nil {
+		r.Body = http.NoBody
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	s.mux.ServeHTTP(w, r)
@@ -474,20 +491,33 @@ func (s *Server) handleValidate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+type bundleRequest struct {
+	Type        string              `json:"type"`
+	UseUUIDs    bool                `json:"use_uuids"`
+	FullURLBase string              `json:"full_url_base"`
+	ResolveRefs bool                `json:"resolve_refs"`
+	Items       []engine.BundleItem `json:"items"`
+}
+
 func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
-	var req struct {
-		Type        string              `json:"type"`
-		UseUUIDs    bool                `json:"use_uuids"`
-		FullURLBase string              `json:"full_url_base"`
-		ResolveRefs bool                `json:"resolve_refs"`
-		Items       []engine.BundleItem `json:"items"`
+	var req bundleRequest
+	if decodeBody(w, r, &req) {
+		s.composeBundle(w, r, req)
 	}
-	if !decodeBody(w, r, &req) {
-		return
+}
+
+func (s *Server) composeBundle(w http.ResponseWriter, r *http.Request, req bundleRequest) {
+	if !s.options.AllowConfigurationWrites {
+		for _, item := range req.Items {
+			if len(item.Mapping) > 0 {
+				writeError(w, http.StatusForbidden, "inline HTTP mapping is disabled; use a registered MappingName or a Resource")
+				return
+			}
+		}
 	}
 	bundle, valRes, err := s.Adapter.ComposeBundleContext(r.Context(), engine.BundleOptions{
 		Type:        req.Type,
@@ -603,6 +633,7 @@ func (s *Server) handleDispatch(w http.ResponseWriter, r *http.Request) {
 			allowed = append(allowed, pr.Method)
 		}
 		sort.Strings(allowed)
+		w.Header().Set("Allow", strings.Join(allowed, ", "))
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{
 			"error":           fmt.Sprintf("method %s not allowed on %s", r.Method, path),
 			"allowed_methods": allowed,
@@ -628,6 +659,15 @@ func (s *Server) handleDispatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt routes.RouteSpec) {
+	if rt.Mode == routes.ModeBundle {
+		var req bundleRequest
+		if decodeBody(w, r, &req) {
+			req.UseUUIDs, req.ResolveRefs = true, true
+			req.FullURLBase = ""
+			s.composeBundle(w, r, req)
+		}
+		return
+	}
 	var body map[string]any
 	if !decodeBody(w, r, &body) {
 		return
@@ -674,25 +714,6 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 		valRes := s.Adapter.Validator().ValidateContext(r.Context(), guide, rt.Version, rt.Profile, resPayload)
 		writeJSON(w, http.StatusOK, valRes)
 
-	case routes.ModeBundle:
-		rawItems, _ := body["items"].([]any)
-		bBytes, _ := json.Marshal(rawItems)
-		var items []engine.BundleItem
-		if err := json.Unmarshal(bBytes, &items); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		bType, _ := body["type"].(string)
-		bundle, valRes, err := s.Adapter.ComposeBundleContext(r.Context(), engine.BundleOptions{
-			Type:        bType,
-			UseUUIDs:    true,
-			ResolveRefs: true,
-		}, items)
-		if err != nil {
-			writeError(w, http.StatusUnprocessableEntity, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"bundle": bundle, "validation": valRes})
 	}
 }
 
@@ -731,13 +752,11 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 
 const maxRequestBytes = 4 << 20
 
-func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	d := json.NewDecoder(r.Body)
-	err := d.Decode(dst)
-	if err == nil {
-		if _, err = d.Token(); err == io.EOF {
-			return true
-		}
+func decodeBody[T any](w http.ResponseWriter, r *http.Request, dst *T) bool {
+	object := dst
+	err := jsonutil.Decode(r.Body, &object)
+	if err == nil && object != nil {
+		return true
 	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {

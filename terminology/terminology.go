@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
+	"github.com/mwangigitau/kenya-fhir/internal/suggest"
 )
 
 // ErrUnmappedClinicalCode is returned when a local code has no approved ConceptMap translation.

@@ -15,8 +15,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/internal/suggest"
+	"github.com/mwangigitau/kenya-fhir/profiles"
 )
 
 // Built-in HTTP route path constants exposed by the Kenya FHIR API server.

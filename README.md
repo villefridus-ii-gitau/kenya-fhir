@@ -38,8 +38,9 @@ Two ways to work:
 | **Mode A — transform only** (most people start here) | You already have your own database/ORM and just need FHIR output | A mapping file and this library. No database credentials, no server. |
 | **Mode B — managed integration** | You want the library to read the database and submit to an endpoint as well | A source connector (`sql`, `nosql`, `generic`) and optionally an exchange client. |
 
-All validation runs **locally**. Patient data is never uploaded by this library
-to fetch definitions or to check a resource.
+The Go adapter, CLI and standalone Python SDK validate on the same machine
+using local FHIR definitions. The HTTP SDKs send records to the FHIR server
+you configure. That server loads its validation definitions locally.
 
 ---
 
@@ -48,7 +49,7 @@ to fetch definitions or to check a resource.
 These commands use the sample record and mapping included in this repository.
 
 ```bash
-# 1. Build the command-line tool (needs Go 1.27.4)
+# 1. Build the command-line tool from this checkout
 go build -o bin/kenya-fhir ./cli
 
 # 2. Convert a plain patient record into a Kenya Core Patient resource
@@ -87,10 +88,15 @@ draft status of some guides. See the full walkthrough in
 
 ## Use it from your program
 
+The Go module is `github.com/mwangigitau/kenya-fhir`. Use an authenticated
+checkout or GitHub access for Go dependencies. Python installs from the checkout
+or a wheel, and the TypeScript SDK installs from a compiled npm tarball. See the
+installation commands for each language in the [SDK guides](docs/sdks.md).
+
 ### Go — one function call (best for scripts and tests)
 
 ```go
-import kenyafhir "github.com/kenya-fhir/kenya-fhir"
+import kenyafhir "github.com/mwangigitau/kenya-fhir"
 
 mapping := []byte(`
 name: patient_mapping
@@ -159,7 +165,7 @@ adapter.close()  # releases the local validator subprocess
 ### TypeScript / JavaScript
 
 ```ts
-import { KenyaFHIRClient } from './sdk/typescript/index.ts';
+import { KenyaFHIRClient } from '@kenya-fhir/sdk';
 
 const client = new KenyaFHIRClient('http://localhost:8080');
 const result = await client.toFHIR('patient_mapping', patient);
@@ -208,9 +214,10 @@ inside the library; [DHA implementation guides](https://fhir.dha.go.ke/ig/core/)
    for production exchange, and production submission requires a DHA
    certification attestation. See [validation setup](docs/schema-validation.md)
    and [certification guidance](https://certification.dha.go.ke/regulatory-guide).
-6. **The HTTP server is safe by default.** It binds to loopback, requires TLS and
-   a bearer token for external listeners, and disables remote mapping/route
-   changes unless you explicitly enable them.
+6. **The CLI serves on loopback by default.** External listeners require TLS
+   and a bearer token. The configuration write flag also controls inline
+   mappings sent through the Bundle API. When embedding the handlers, configure
+   TLS and authentication on the parent server. See the [HTTP deployment guide](docs/api-and-cli.md#start-a-local-server).
 
 ---
 
@@ -235,13 +242,18 @@ formally described in
 ## Development
 
 ```bash
+go mod verify
 go vet ./...
 go test -race -p 1 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+npm --prefix sdk/typescript ci --ignore-scripts
+npm --prefix sdk/typescript test
 ```
 
-The module uses Go 1.26 language features and pins the Go 1.27.4 toolchain. A
-pinned dependency cache uses roughly 601 MiB and
-can be shared read-only by several processes. Prepare it with:
+The minimum Go version is 1.26. The checkout selects Go 1.27.4 by default.
+CI tests both Go versions, runs the Go suite on Linux, macOS and Windows, and
+builds and tests the Python wheel and npm package. The pinned FHIR dependency
+cache uses roughly 601 MiB and can be shared read-only by several processes.
 
 ```bash
 python3 scripts/prepare_fhir_packages.py .dha-cache/hl7

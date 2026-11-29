@@ -3,7 +3,7 @@
 //
 // Import it as:
 //
-//	import "github.com/kenya-fhir/kenya-fhir"
+//	import "github.com/mwangigitau/kenya-fhir"
 //
 // For one-off work you do not need to construct an adapter: pass a mapping to
 // Transform, TransformJSON, FromFHIR or Validate and call the function directly.
@@ -14,22 +14,22 @@ package kenyafhir
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"sync"
 
-	"github.com/kenya-fhir/kenya-fhir/api"
-	"github.com/kenya-fhir/kenya-fhir/engine"
-	"github.com/kenya-fhir/kenya-fhir/exchange"
-	mappingpkg "github.com/kenya-fhir/kenya-fhir/mapping"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/routes"
-	sdk "github.com/kenya-fhir/kenya-fhir/sdk/go"
-	"github.com/kenya-fhir/kenya-fhir/sources"
-	"github.com/kenya-fhir/kenya-fhir/validation"
-	"github.com/kenya-fhir/kenya-fhir/verify"
+	"github.com/mwangigitau/kenya-fhir/api"
+	"github.com/mwangigitau/kenya-fhir/engine"
+	"github.com/mwangigitau/kenya-fhir/exchange"
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
+	mappingpkg "github.com/mwangigitau/kenya-fhir/mapping"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/routes"
+	sdk "github.com/mwangigitau/kenya-fhir/sdk/go"
+	"github.com/mwangigitau/kenya-fhir/sources"
+	"github.com/mwangigitau/kenya-fhir/validation"
+	"github.com/mwangigitau/kenya-fhir/verify"
 )
 
 // Core SDK types are re-exported so callers only need this one import.
@@ -161,38 +161,29 @@ type adapterEntry struct {
 const maxCachedAdapters = 128
 
 var (
-	cacheMu    sync.Mutex
-	adapterLRU = make(map[string]*adapterEntry)
-	cacheOrder []string
+	cacheMu      sync.Mutex
+	adapterCache = make(map[options]*adapterEntry)
+	cacheOrder   []options
 )
 
-func cachedAdapter(key string, build func() (*engine.FHIRAdapter, error)) (*engine.FHIRAdapter, error) {
+func adapterFor(o options) (*engine.FHIRAdapter, error) {
 	cacheMu.Lock()
-	entry, ok := adapterLRU[key]
+	entry, ok := adapterCache[o]
 	if !ok {
 		entry = &adapterEntry{}
-		adapterLRU[key] = entry
-		cacheOrder = append(cacheOrder, key)
+		adapterCache[o] = entry
+		cacheOrder = append(cacheOrder, o)
 		if len(cacheOrder) > maxCachedAdapters {
 			oldest := cacheOrder[0]
+			cacheOrder[0] = options{}
 			cacheOrder = cacheOrder[1:]
-			delete(adapterLRU, oldest)
+			delete(adapterCache, oldest)
 		}
 	}
 	cacheMu.Unlock()
 
-	entry.once.Do(func() { entry.adapter, entry.err = build() })
+	entry.once.Do(func() { entry.adapter, entry.err = newAdapterFor(o) })
 	return entry.adapter, entry.err
-}
-
-func cacheKey(o options) string {
-	return fmt.Sprintf("%s|%s|%t|%s", o.guide, o.version, o.strict, o.packageCache)
-}
-
-func adapterFor(o options) (*engine.FHIRAdapter, error) {
-	return cachedAdapter(cacheKey(o), func() (*engine.FHIRAdapter, error) {
-		return newAdapterFor(o)
-	})
 }
 
 // Parsed mappings are immutable during transformation, so they can be shared
@@ -257,10 +248,11 @@ func Transform(mapping []byte, record map[string]any, opts ...Option) (*Transfor
 	return adapter.TransformSpec(spec, record)
 }
 
-// TransformJSON is Transform for a JSON-encoded application record.
+// TransformJSON is Transform for a JSON-encoded application record. It preserves
+// numeric literals as json.Number in dynamically typed fields.
 func TransformJSON(mapping, recordJSON []byte, opts ...Option) (*TransformResult, error) {
 	var record map[string]any
-	if err := json.Unmarshal(recordJSON, &record); err != nil {
+	if err := jsonutil.Unmarshal(recordJSON, &record); err != nil {
 		return nil, fmt.Errorf("parsing application record: %w", err)
 	}
 	return Transform(mapping, record, opts...)
@@ -303,7 +295,7 @@ func Validate(resource map[string]any, opts ...Option) (ValidationResult, error)
 // ValidateJSON is Validate for a JSON-encoded FHIR resource.
 func ValidateJSON(resourceJSON []byte, opts ...Option) (ValidationResult, error) {
 	var resource map[string]any
-	if err := json.Unmarshal(resourceJSON, &resource); err != nil {
+	if err := jsonutil.Unmarshal(resourceJSON, &resource); err != nil {
 		return ValidationResult{}, fmt.Errorf("parsing FHIR resource: %w", err)
 	}
 	return Validate(resource, opts...)

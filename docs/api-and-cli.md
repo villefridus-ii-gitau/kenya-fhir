@@ -92,11 +92,18 @@ Open `http://localhost:8080/ui/` for the Studio UI, or keep using `curl` as
 below. `--routes all` imports the ready-made domain paths described in
 [routes and verification](routes-and-testing.md).
 
-**Exposing it beyond your own machine:** supply `--tls-cert`, `--tls-key` and set
-`KENYA_FHIR_API_TOKEN`. The CLI refuses a non-loopback listener without both.
-Clients then send `Authorization: Bearer <token>`. Remote configuration changes
-(`POST /v1/mappings`, `POST /v1/routes/import`) additionally require
-`--allow-config-writes`.
+For a non-loopback listener, supply `--tls-cert` and `--tls-key` and set
+`KENYA_FHIR_API_TOKEN`. Clients send `Authorization: Bearer <token>`. When using
+the CLI behind a reverse proxy, configure the token on the CLI even if the two
+processes communicate over loopback. When embedding with `MountRoutes`, put the
+handlers behind the host application's TLS and authentication middleware.
+
+`--allow-config-writes` enables mapping registration, route imports and inline
+mappings in HTTP Bundle requests. For routine clinical traffic, load mappings
+and custom routes at startup and keep this flag off. Use `--warm-guides` to load
+the guides needed by your service before accepting traffic. On `SIGTERM` or
+`Ctrl+C`, the CLI stops accepting connections and gives active requests up to
+60 seconds to finish.
 
 ---
 
@@ -180,11 +187,15 @@ curl -s -X POST http://localhost:8080/v1/bundle \
   }'
 ```
 
-Use exactly one of `Resource` (a ready FHIR object), `MappingName` (a mapping you
-already registered), or `Mapping` (inline YAML/JSON with `Record`). Supported
+Use `Resource` for an existing FHIR object, or `MappingName` with `Record` for
+a registered mapping. With `--allow-config-writes` (or
+`MountOptions.AllowConfigurationWrites`), you can also pass `Mapping` as a
+base64-encoded YAML or JSON mapping together with `Record`. Send exactly one of
+`Resource`, `MappingName` or `Mapping` per item. Supported
 Bundle types are `transaction`, `transaction-response`, `batch`, `batch-response`,
-`document`, `message`, `collection`, `history` and `searchset`; entry methods are
-`POST` and `PUT`. Mistyped values return HTTP 422 with a suggestion.
+`document`, `message`, `collection`, `history` and `searchset`. The entry methods
+are `POST` and `PUT`. Unsafe resource types and identifiers in Bundle entries
+return HTTP 422.
 
 ### Register a mapping or import routes (needs `--allow-config-writes`)
 
@@ -232,13 +243,14 @@ curl -s -X POST http://localhost:8080/v1/verify/run \
 |---|---|
 | 200 / 201 | Success / resource created |
 | 400 | Bad JSON or bad input (including mistyped guides and route packs) |
-| 403 | Cross-origin request denied, or configuration writes disabled |
+| 403 | Cross-origin request denied, or configuration and inline mapping permissions required |
 | 404 | Unknown route. The JSON body includes `suggestion` when a similar path exists. |
 | 405 | Wrong HTTP method; an `Allow` or `allowed_methods` field may be present |
 | 413 | Request body exceeds 4 MiB |
 | 422 | Transformation or validation failed |
 | 503 | Server busy (`Retry-After: 1`) or adapter not configured |
 
-Errors are JSON: `{"error": "..."}`. Request bodies are limited to one JSON
-value of at most 4 MiB, responses to patient data carry no caching, and unknown
-paths try to help you fix the typo.
+Input errors generally include an `error` field. Request bodies accept a single
+JSON object of at most 4 MiB. Numeric literals retain their precision when
+decoded. Treat validation and verification reports as clinical data when
+storing or logging them.

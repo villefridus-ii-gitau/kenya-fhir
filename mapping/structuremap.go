@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/kenya-fhir/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/profiles"
 )
 
 // ExportStructureMap converts a declarative MappingSpec into an HL7 FHIR R4 StructureMap resource.

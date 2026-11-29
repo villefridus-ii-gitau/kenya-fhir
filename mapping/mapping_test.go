@@ -5,9 +5,46 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/terminology"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/terminology"
 )
+
+func TestReverseMappingKeepsInputIndependent(t *testing.T) {
+	spec, err := ParseMapping([]byte(`
+name: contact
+resource: Patient
+profile: kenya-core-patient
+preserve_unmapped: true
+fields:
+  parent:
+    target: contact[0]
+  parent.name:
+    target: name[0].text
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact := map[string]any{"gender": "female"}
+	identifier := map[string]any{"value": "ID-1"}
+	resource := map[string]any{
+		"resourceType": "Patient",
+		"contact":      []any{contact},
+		"identifier":   []any{identifier},
+		"name":         []any{map[string]any{"text": "Example Name"}},
+	}
+	result, err := NewEngine(nil, nil).ReverseTransform(spec, resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := result["parent"].(map[string]any)
+	if parent["name"] != "Example Name" || contact["name"] != nil {
+		t.Fatalf("contact mapping mutated its input: output=%v, input=%v", parent, contact)
+	}
+	result["_unmapped_fhir"].(map[string]any)["identifier"].([]any)[0].(map[string]any)["value"] = "changed"
+	if identifier["value"] != "ID-1" {
+		t.Fatalf("unmapped fields alias their input: %v", identifier)
+	}
+}
 
 func TestBidirectionalMappingAndSlices(t *testing.T) {
 	profReg := profiles.NewRegistry()

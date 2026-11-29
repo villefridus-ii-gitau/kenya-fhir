@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	kenyafhir "github.com/kenya-fhir/kenya-fhir"
+	kenyafhir "github.com/mwangigitau/kenya-fhir"
 )
 
 const patientMapping = `
@@ -43,6 +43,22 @@ func patientRecord() map[string]any {
 		"full_name":  "Jane Wanjiku",
 		"birth_date": "1995-06-10",
 		"gender":     "F",
+	}
+}
+
+func TestTransformJSONPreservesLargeIdentifier(t *testing.T) {
+	mapping := []byte(`
+name: patient_id
+resource: Patient
+profile: kenya-core-patient
+id_field: patient_id
+`)
+	result, err := kenyafhir.TransformJSON(mapping, []byte(`{"patient_id":9007199254740993}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := result.Resource["id"]; id != "9007199254740993" {
+		t.Fatalf("got id %v", id)
 	}
 }
 

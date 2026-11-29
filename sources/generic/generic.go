@@ -5,7 +5,6 @@ package generic
 import (
 	"context"
 	"encoding/csv"
-	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
@@ -13,8 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kenya-fhir/kenya-fhir/sources"
-	store "github.com/kenya-fhir/kenya-fhir/sources/internal/records"
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
+	"github.com/mwangigitau/kenya-fhir/sources"
+	store "github.com/mwangigitau/kenya-fhir/sources/internal/records"
 )
 
 // Connector is a database-agnostic in-memory/JSON/CSV implementation of sources.Connector.
@@ -33,10 +33,10 @@ func NewConnector() *Connector {
 // LoadJSON loads an array of JSON objects into the named collection.
 func (c *Connector) LoadJSON(collection string, data []byte) error {
 	var records []map[string]any
-	if err := json.Unmarshal(data, &records); err != nil {
+	if err := jsonutil.Unmarshal(data, &records); err != nil {
 		// Try single object fallback
 		var single map[string]any
-		if singleErr := json.Unmarshal(data, &single); singleErr != nil {
+		if singleErr := jsonutil.Unmarshal(data, &single); singleErr != nil {
 			return fmt.Errorf("parsing JSON for %q: %w", collection, err)
 		}
 		records = []map[string]any{single}

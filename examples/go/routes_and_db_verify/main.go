@@ -15,9 +15,9 @@ import (
 	"os"
 	"path/filepath"
 
-	kenyafhir "github.com/kenya-fhir/kenya-fhir/sdk/go"
-	_ "github.com/kenya-fhir/kenya-fhir/sources/sql/drivers"
-	"github.com/kenya-fhir/kenya-fhir/verify"
+	kenyafhir "github.com/mwangigitau/kenya-fhir/sdk/go"
+	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
+	"github.com/mwangigitau/kenya-fhir/verify"
 )
 
 func main() {

@@ -15,9 +15,9 @@ import (
 
 	fhir "github.com/gofhir/validator/v2/pkg/validator"
 
-	"github.com/kenya-fhir/kenya-fhir/internal/limits"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/terminology"
+	"github.com/mwangigitau/kenya-fhir/internal/limits"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/terminology"
 )
 
 // Severity mirrors HL7 FHIR R4 IssueSeverity.
@@ -187,7 +187,7 @@ func (v *Validator) ValidateBundle(guide profiles.GuideID, version string, bundl
 // ValidateContext honours caller cancellation and never downloads definitions or sends resource data.
 func (v *Validator) ValidateContext(ctx context.Context, guide profiles.GuideID, version, hint string, resource map[string]any) ValidationResult {
 	v.ensureRegistry()
-	res := ValidationResult{Guide: guide, Valid: true, DependencyMode: "embedded-r4"}
+	res := ValidationResult{Guide: guide, Valid: true, DependencyMode: "embedded-r4", Issues: []Issue{}}
 	if v.packageCache != "" {
 		res.DependencyMode = "pinned-cache"
 	}

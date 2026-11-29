@@ -63,7 +63,7 @@ func NewPackageManager(reg *Registry, cacheDir string) *PackageManager {
 // HTTP. Operator-supplied localhost test endpoints remain possible.
 func requireSecureDownloadURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
 		return fmt.Errorf("invalid package download URL")
 	}
 	if u.Scheme == "https" {
@@ -74,6 +74,32 @@ func requireSecureDownloadURL(raw string) error {
 		return nil
 	}
 	return fmt.Errorf("package download requires HTTPS: %q", raw)
+}
+
+// downloadClient applies the package transport policy even to redirects made
+// by a caller-supplied HTTP client. The shared client's settings stay intact.
+func (pm *PackageManager) downloadClient() *http.Client {
+	client := http.Client{Timeout: 30 * time.Second}
+	if pm.HTTPClient != nil {
+		client = *pm.HTTPClient
+	}
+	checkRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("too many package download redirects")
+		}
+		if err := requireSecureDownloadURL(req.URL.String()); err != nil {
+			return err
+		}
+		if req.URL.Scheme != "https" && via[len(via)-1].URL.Scheme == "https" {
+			return fmt.Errorf("package download redirect must use HTTPS")
+		}
+		if checkRedirect != nil {
+			return checkRedirect(req, via)
+		}
+		return nil
+	}
+	return &client
 }
 
 type rawPackageManifest struct {
@@ -168,7 +194,7 @@ func (pm *PackageManager) FetchOfficialPackage(ctx context.Context, guide GuideI
 	if err != nil {
 		return nil, err
 	}
-	resp, err := pm.HTTPClient.Do(req)
+	resp, err := pm.downloadClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed fetching DHA package %s: %w", desc.DownloadURL, err)
 	}

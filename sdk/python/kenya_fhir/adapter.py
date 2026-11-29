@@ -510,7 +510,7 @@ class FHIRAdapter:
                 local = ipaddress.ip_address(host or "").is_loopback
             except ValueError:
                 local = host == "localhost"
-            if not host or parsed.username is not None or parsed.query or parsed.fragment or not (
+            if not host or parsed.username is not None or "?" in self.engine_url or "#" in self.engine_url or not (
                 parsed.scheme == "https" or (local and parsed.scheme == "http")
             ):
                 raise ValueError("The engine URL requires HTTPS outside loopback")
@@ -711,11 +711,17 @@ class FHIRAdapter:
                 except FileNotFoundError as exc:
                     raise RuntimeError("Install the kenya-fhir CLI or configure engine_url for local profile validation") from exc
                 self._cleanup = weakref.finalize(self, _stop_validator, self._validator)
-            self._validator.stdin.write(line)
-            self._validator.stdin.flush()
-            reply = self._validator.stdout.readline((8 << 20) + 1)
+            try:
+                self._validator.stdin.write(line)
+                self._validator.stdin.flush()
+                reply = self._validator.stdout.readline((8 << 20) + 1)
+            except OSError as exc:
+                self._cleanup()
+                self._validator = None
+                raise RuntimeError("Local validator process stopped while validating") from exc
             if not reply.endswith(b"\n") or len(reply) > 8 << 20:
                 self._cleanup()
+                self._validator = None
                 raise RuntimeError("Incomplete or oversized validator response")
             return json.loads(reply)
 
@@ -855,6 +861,11 @@ class FHIRAdapter:
             path = PREDEFINED_ROUTES.get(route_id_or_path, route_id_or_path)
             if not path.startswith("/"):
                 path = "/" + path
+            decoded_path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+            if path.startswith("//") or "#" in path or "\\" in decoded_path or any(
+                part in {".", ".."} for part in decoded_path.split("/")
+            ):
+                raise ValueError("Expected a route path relative to the engine URL")
             return self._post_json(f"{self.engine_url}{path}", payload)
 
         spec = PREDEFINED_ROUTE_SPECS.get(route_id_or_path)

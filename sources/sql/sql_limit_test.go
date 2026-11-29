@@ -5,8 +5,8 @@ import (
 	stdsql "database/sql"
 	"testing"
 
-	"github.com/kenya-fhir/kenya-fhir/sources"
-	_ "github.com/kenya-fhir/kenya-fhir/sources/sql/drivers"
+	"github.com/mwangigitau/kenya-fhir/sources"
+	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
 )
 
 func TestStreamRecordsRespectsLimit(t *testing.T) {

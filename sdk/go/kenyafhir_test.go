@@ -6,10 +6,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/kenya-fhir/kenya-fhir/exchange"
-	kenyafhir "github.com/kenya-fhir/kenya-fhir/sdk/go"
-	"github.com/kenya-fhir/kenya-fhir/sources/generic"
-	"github.com/kenya-fhir/kenya-fhir/verify"
+	"github.com/mwangigitau/kenya-fhir/exchange"
+	kenyafhir "github.com/mwangigitau/kenya-fhir/sdk/go"
+	"github.com/mwangigitau/kenya-fhir/sources/generic"
+	"github.com/mwangigitau/kenya-fhir/verify"
 )
 
 func TestGoSDKFacade(t *testing.T) {

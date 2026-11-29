@@ -4,11 +4,13 @@
  * Start the server first:
  *   ./bin/kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings
  *
- * Then run with Node 22+/25+:
+ * Build and run with Node 22.18 or newer:
+ *   npm --prefix sdk/typescript ci --ignore-scripts
+ *   npm --prefix sdk/typescript run build
  *   node examples/typescript/quickstart.ts
  */
 
-import { KenyaFHIRClient } from '../../sdk/typescript/index.ts';
+import { KenyaFHIRClient } from '../../sdk/typescript/dist/index.js';
 
 async function main(): Promise<void> {
   const client = new KenyaFHIRClient(process.env.KENYA_FHIR_URL, process.env.KENYA_FHIR_API_TOKEN);

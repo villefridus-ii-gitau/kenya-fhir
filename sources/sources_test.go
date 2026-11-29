@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kenya-fhir/kenya-fhir/sources"
-	"github.com/kenya-fhir/kenya-fhir/sources/generic"
-	"github.com/kenya-fhir/kenya-fhir/sources/nosql"
-	sqlconn "github.com/kenya-fhir/kenya-fhir/sources/sql"
-	_ "github.com/kenya-fhir/kenya-fhir/sources/sql/drivers"
+	"github.com/mwangigitau/kenya-fhir/sources"
+	"github.com/mwangigitau/kenya-fhir/sources/generic"
+	"github.com/mwangigitau/kenya-fhir/sources/nosql"
+	sqlconn "github.com/mwangigitau/kenya-fhir/sources/sql"
+	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
 )
 
 type mockSQLExec struct {

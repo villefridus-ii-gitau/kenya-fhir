@@ -17,15 +17,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kenya-fhir/kenya-fhir/api"
-	"github.com/kenya-fhir/kenya-fhir/engine"
-	"github.com/kenya-fhir/kenya-fhir/exchange"
-	"github.com/kenya-fhir/kenya-fhir/mapping"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/sources"
-	sqlconn "github.com/kenya-fhir/kenya-fhir/sources/sql"
-	_ "github.com/kenya-fhir/kenya-fhir/sources/sql/drivers"
-	"github.com/kenya-fhir/kenya-fhir/verify"
+	"github.com/mwangigitau/kenya-fhir/api"
+	"github.com/mwangigitau/kenya-fhir/engine"
+	"github.com/mwangigitau/kenya-fhir/exchange"
+	"github.com/mwangigitau/kenya-fhir/mapping"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/sources"
+	sqlconn "github.com/mwangigitau/kenya-fhir/sources/sql"
+	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
+	"github.com/mwangigitau/kenya-fhir/verify"
 )
 
 func seedFullScaleSQLiteDB(t *testing.T) string {

@@ -24,7 +24,23 @@ Everything works without a database unless you deliberately attach a Mode B
 
 ## Go: one-shot helpers (root package)
 
-Install the module and import `github.com/kenya-fhir/kenya-fhir`.
+With Git credentials for the private repository, run the following inside your
+application's Go module. Use `@<commit>` to select a specific revision.
+
+```bash
+export GOPRIVATE="${GOPRIVATE:+$GOPRIVATE,}github.com/mwangigitau/kenya-fhir"
+go get github.com/mwangigitau/kenya-fhir@main
+```
+
+For an existing local checkout, set a module replacement inside your application.
+
+```bash
+go mod edit -require=github.com/mwangigitau/kenya-fhir@v0.0.0
+go mod edit -replace=github.com/mwangigitau/kenya-fhir=/path/to/kenya-fhir
+```
+
+If you used the original `github.com/kenya-fhir/kenya-fhir` path with a local
+replacement, update your imports and `go.mod` to the repository path above.
 
 ```go
 package main
@@ -33,7 +49,7 @@ import (
     "fmt"
     "log"
 
-    kenyafhir "github.com/kenya-fhir/kenya-fhir"
+    kenyafhir "github.com/mwangigitau/kenya-fhir"
 )
 
 const mapping = `
@@ -84,9 +100,14 @@ func main() {
 }
 ```
 
-Other one-shot helpers: `TransformJSON` (JSON bytes in), `TransformFile`
+Other one-shot helpers include `TransformJSON` (JSON bytes in), `TransformFile`
 (mapping read from disk), `Validate`, `ComposeBundle`, `ParseMapping`,
 `LoadMappingsDir` and `ToOperationOutcome`.
+
+When passing JSON bytes or a JSON string to the Go SDK, dynamically typed
+numbers use `json.Number`. Use `String`, `Int64` or `Float64` according to the
+target field. Values in a caller-built Go map keep their Go types during
+identity mappings.
 
 Options you can pass to these calls:
 
@@ -110,7 +131,7 @@ package main
 import (
     "log"
 
-    kenyafhir "github.com/kenya-fhir/kenya-fhir"
+    kenyafhir "github.com/mwangigitau/kenya-fhir"
 )
 
 func main() {
@@ -144,7 +165,7 @@ func main() {
 }
 ```
 
-The `sdk/go` facade (`github.com/kenya-fhir/kenya-fhir/sdk/go`) exposes the same
+The `sdk/go` facade (`github.com/mwangigitau/kenya-fhir/sdk/go`) exposes the same
 adapter plus `WithSource`, `NewExchangeClient`, `MountRoutes`,
 `PredefinedRoutePack`, `LoadRoutePackFile` and `NewVerifier` for older
 integrations. The root package re-exports these too.
@@ -173,16 +194,22 @@ Runnable Go programs:
 
 ### Setup
 
+Install with Python 3.9 or newer. Run these commands from the checkout root.
+
 ```bash
-pip install -e sdk/python
-# Local validation uses a persistent CLI subprocess:
+python -m pip install './sdk/python[yaml]'
+
+# Build the CLI that standalone mode uses for local validation.
 go build -o bin/kenya-fhir ./cli
-export KENYA_FHIR_CLI="$PWD/bin/kenya-fhir"   # or put it on PATH
+export KENYA_FHIR_CLI="$PWD/bin/kenya-fhir"
 ```
 
-The subprocess inherits `KENYA_FHIR_PACKAGE_CACHE` if you use pinned
-dependencies. PyYAML is optional; a small built-in YAML reader is used when it
-is not installed.
+For a wheel, run `python -m pip wheel --no-deps --wheel-dir sdk/python/dist ./sdk/python`
+and install the resulting `kenya_fhir-*.whl` in the application environment. The `yaml` extra
+installs PyYAML for full YAML support. The SDK can also read JSON mappings and
+the simple YAML used in the examples with its built-in parser. On Windows,
+build `bin/kenya-fhir.exe` and set `KENYA_FHIR_CLI` to that file. The subprocess
+inherits `KENYA_FHIR_PACKAGE_CACHE` for pinned dependencies.
 
 ### Standalone (no server)
 
@@ -243,10 +270,20 @@ See [`examples/python/quickstart.py`](../examples/python/quickstart.py).
 
 ## TypeScript / JavaScript SDK
 
-Start a server first (`./bin/kenya-fhir serve --addr 127.0.0.1:8080 ...`), then:
+From the checkout root, build and pack the SDK with Node.js 22.18 or newer.
+
+```bash
+cd sdk/typescript
+npm ci --ignore-scripts
+npm pack
+```
+
+In your application, run `npm install /path/to/kenya-fhir-sdk-0.1.0.tgz`.
+The tarball provides an ES module and TypeScript declarations. Start the API
+server with your mappings before running the client. See the [CLI guide](api-and-cli.md#start-a-local-server).
 
 ```ts
-import { KenyaFHIRClient, PREDEFINED_ROUTES } from './sdk/typescript/index.ts';
+import { KenyaFHIRClient, PREDEFINED_ROUTES } from '@kenya-fhir/sdk';
 
 const client = new KenyaFHIRClient('http://localhost:8080', 'my-secret'); // token optional
 
@@ -275,9 +312,11 @@ console.log(PREDEFINED_ROUTES['core.patient.to_fhir']);
 Other methods: `listMappings`, `registerMapping`, `listRoutes`, `importRoutes`,
 `composeBundle`, `exportStructureMap`, `runVerification`.
 
-The client checks guide IDs, route packs and route IDs locally, so a typo fails
-before a request is sent and includes a `did you mean` hint. It requires HTTPS
-outside loopback, refuses redirects, and limits requests/responses to 4/8 MiB.
+The client checks guide IDs, route packs and known route IDs locally. It
+requires HTTPS outside loopback, refuses redirects, and limits requests to
+4 MiB and responses to 8 MiB. Use strings for identifiers. For FHIR decimals
+beyond the precision of a JavaScript `number`, pass the original JSON to the
+Go SDK or CLI.
 
 See [`examples/typescript/quickstart.ts`](../examples/typescript/quickstart.ts).
 

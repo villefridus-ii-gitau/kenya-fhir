@@ -3,7 +3,7 @@ package validation
 import (
 	"testing"
 
-	"github.com/kenya-fhir/kenya-fhir/internal/limits"
+	"github.com/mwangigitau/kenya-fhir/internal/limits"
 )
 
 func TestVisitReferencesDepthLimit(t *testing.T) {

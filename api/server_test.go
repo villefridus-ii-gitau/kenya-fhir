@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kenya-fhir/kenya-fhir/engine"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/engine"
+	"github.com/mwangigitau/kenya-fhir/profiles"
 )
 
 func TestHTTPServerEndpoints(t *testing.T) {
@@ -257,6 +257,39 @@ func TestServerInputAndConfigurationBoundaries(t *testing.T) {
 		srv.ServeHTTP(w, r)
 		if w.Code != tc.code || w.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: %d", tc.path, w.Code)
+		}
+	}
+}
+
+func TestMountConflictReturnsError(t *testing.T) {
+	adapter, err := engine.NewAdapter(engine.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	if _, err := Mount(mux, adapter, MountOptions{Prefix: "/fhir"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mount(mux, adapter, MountOptions{Prefix: "/fhir"}); err == nil {
+		t.Fatal("expected a mount conflict")
+	}
+}
+
+func TestHTTPBundleBodyBoundaries(t *testing.T) {
+	adapter, err := engine.NewAdapter(engine.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(adapter)
+	for body, want := range map[string]int{
+		`null`:                           http.StatusBadRequest,
+		`{} {}`:                          http.StatusBadRequest,
+		`{"items":[{"Mapping":"YQ=="}]}`: http.StatusForbidden,
+	} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/bundle", strings.NewReader(body)))
+		if rec.Code != want {
+			t.Errorf("body %s: got %d, want %d (%s)", body, rec.Code, want, rec.Body)
 		}
 	}
 }

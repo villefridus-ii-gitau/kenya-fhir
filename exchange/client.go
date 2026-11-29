@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -21,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
+	"github.com/mwangigitau/kenya-fhir/internal/suggest"
 )
 
 // EnvironmentStage tracks DHA / SHA onboarding & certification stage.
@@ -121,7 +122,7 @@ func NewClient(cfg Config) *Client {
 		cfg.InitialBackoff = 150 * time.Millisecond
 	}
 	if cfg.Timeout < 0 {
-		setErr(fmt.Errorf("Timeout must be nonnegative"))
+		setErr(fmt.Errorf("timeout must be nonnegative"))
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 15 * time.Second
@@ -132,8 +133,9 @@ func NewClient(cfg Config) *Client {
 	if cfg.AuditCapacity == 0 {
 		cfg.AuditCapacity = 256
 	}
-	if cfg.RequestsPerSecond < 0 {
-		setErr(fmt.Errorf("RequestsPerSecond must be nonnegative"))
+	if rate := cfg.RequestsPerSecond; rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0) ||
+		(rate > 0 && float64(time.Second)/rate >= float64(math.MaxInt64)) {
+		setErr(fmt.Errorf("requests per second must be finite, nonnegative, and representable as a rate interval"))
 	}
 	return &Client{
 		cfg: cfg, cfgErr: cfgErr, rateSlot: make(chan struct{}, 1),

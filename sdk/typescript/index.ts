@@ -1,8 +1,7 @@
 /**
  * TypeScript SDK client for the Kenya DHA FHIR R4 Integration Engine HTTP API.
  *
- * Compatible with Node.js (including native TypeScript execution on Node 22+/25+)
- * and browser environments via the standard `fetch` API.
+ * Compatible with Node.js 22+ and browser environments via the standard `fetch` API.
  *
  * @packageDocumentation
  */
@@ -173,7 +172,7 @@ export interface BundleResult {
  * ```
  */
 export class KenyaFHIRClient {
-  private readonly baseUrl: string;
+  private readonly baseUrl: URL;
   private readonly apiToken?: string;
 
   /**
@@ -188,15 +187,16 @@ export class KenyaFHIRClient {
     try {
       endpoint = new URL(baseUrl);
     } catch (error) {
-      throw new Error(`Invalid engine URL ${JSON.stringify(baseUrl)}`, { cause: error });
+      throw new Error('Invalid engine URL', { cause: error });
     }
     const local = ['localhost', '[::1]'].includes(endpoint.hostname) || /^127\.(\d{1,3}\.){2}\d{1,3}$/.test(endpoint.hostname);
-    if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+    if (endpoint.username || endpoint.password || endpoint.href.includes('?') || endpoint.href.includes('#') ||
         !(endpoint.protocol === 'https:' || (local && endpoint.protocol === 'http:'))) {
-      throw new Error('The engine URL requires HTTPS outside loopback');
+      throw new Error('Use an HTTPS engine URL (HTTP is allowed on loopback) without credentials, a query, or a fragment');
     }
     this.apiToken = apiToken;
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, '')}/`;
+    this.baseUrl = endpoint;
   }
 
   /** List all six registered Kenya DHA Implementation Guides and their build maturity metadata. */
@@ -304,7 +304,7 @@ export class KenyaFHIRClient {
       throw new Error('A route ID or path is required');
     }
     let resolved: string;
-    if (routeIdOrPath in PREDEFINED_ROUTES) {
+    if (Object.hasOwn(PREDEFINED_ROUTES, routeIdOrPath)) {
       resolved = PREDEFINED_ROUTES[routeIdOrPath as PredefinedRouteID];
     } else if (routeIdOrPath.startsWith('/')) {
       resolved = routeIdOrPath;
@@ -325,6 +325,13 @@ export class KenyaFHIRClient {
   }
 
   private async requestJson<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
+    if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) {
+      throw new Error('Expected a route path relative to the engine URL');
+    }
+    const endpoint = new URL(`.${path}`, this.baseUrl);
+    if (!endpoint.pathname.startsWith(this.baseUrl.pathname)) {
+      throw new Error('Route path must stay within the configured engine URL');
+    }
     const init: RequestInit = {
       method,
       headers: {
@@ -339,7 +346,7 @@ export class KenyaFHIRClient {
       if (bytes.length > 4 << 20) throw new Error("Engine request exceeds 4 MiB");
       init.body = bytes;
     }
-    const res = await fetch(`${this.baseUrl}${path}`, init);
+    const res = await fetch(endpoint, init);
     if (!res.ok) {
       await res.body?.cancel();
       throw new Error(`${method} ${path} failed (${res.status})`);

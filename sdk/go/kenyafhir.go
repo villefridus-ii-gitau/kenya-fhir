@@ -15,13 +15,13 @@ package kenyafhir
 import (
 	"net/http"
 
-	"github.com/kenya-fhir/kenya-fhir/api"
-	"github.com/kenya-fhir/kenya-fhir/engine"
-	"github.com/kenya-fhir/kenya-fhir/exchange"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/routes"
-	"github.com/kenya-fhir/kenya-fhir/sources"
-	"github.com/kenya-fhir/kenya-fhir/verify"
+	"github.com/mwangigitau/kenya-fhir/api"
+	"github.com/mwangigitau/kenya-fhir/engine"
+	"github.com/mwangigitau/kenya-fhir/exchange"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/routes"
+	"github.com/mwangigitau/kenya-fhir/sources"
+	"github.com/mwangigitau/kenya-fhir/verify"
 )
 
 // Adapter is the main SDK entry point wrapping engine.FHIRAdapter.

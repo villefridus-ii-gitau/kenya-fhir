@@ -1,7 +1,6 @@
 package mapping
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,7 +8,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/kenya-fhir/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
+	"github.com/mwangigitau/kenya-fhir/profiles"
 )
 
 // TargetRule defines a single target FHIR element mapping for a source field.
@@ -74,7 +74,7 @@ func ParseMapping(data []byte) (*MappingSpec, error) {
 	trimmed := strings.TrimSpace(string(data))
 	var spec MappingSpec
 	if strings.HasPrefix(trimmed, "{") {
-		if err := json.Unmarshal(data, &spec); err != nil {
+		if err := jsonutil.Unmarshal(data, &spec); err != nil {
 			return nil, fmt.Errorf("parsing JSON mapping: %w", err)
 		}
 	} else {

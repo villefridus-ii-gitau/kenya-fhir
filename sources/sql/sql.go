@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kenya-fhir/kenya-fhir/sources"
+	"github.com/mwangigitau/kenya-fhir/sources"
 )
 
 // Dialect specifies SQL placeholder and identifier quoting conventions.
@@ -121,7 +121,7 @@ func NewFromStdDB(dialect Dialect, schemaName string, db *stdsql.DB) *Connector 
 
 // Open opens a database/sql connection for the given dialect and DSN and verifies
 // connectivity with PingContext. Callers must register the matching SQL driver
-// (for example by blank-importing github.com/kenya-fhir/kenya-fhir/sources/sql/drivers).
+// (for example by blank-importing github.com/mwangigitau/kenya-fhir/sources/sql/drivers).
 func Open(dialect Dialect, dsn, schemaName string) (*Connector, error) {
 	var driverName string
 	switch dialect {

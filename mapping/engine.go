@@ -1,19 +1,21 @@
 package mapping
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/kenya-fhir/kenya-fhir/internal/limits"
-	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/terminology"
+	"github.com/mwangigitau/kenya-fhir/internal/limits"
+	"github.com/mwangigitau/kenya-fhir/internal/suggest"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/terminology"
 )
 
 // knownTransforms is the complete set of forward transform names accepted in
@@ -139,12 +141,12 @@ func ValidateTransforms(spec *MappingSpec) error {
 // MissingMappingError builds the error returned for an unregistered mapping,
 // including a "did you mean" hint when the name is a likely typo.
 func MissingMappingError(name string, registered []string) error {
-	sort.Strings(registered)
+	slices.Sort(registered)
 	return fmt.Errorf("mapping %q is not registered%s", name, suggest.Hint(name, registered))
 }
 
-// names returns a snapshot of registered mapping names.
-func (e *Engine) names() []string {
+// Names returns a snapshot of the registered mapping names.
+func (e *Engine) Names() []string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	out := make([]string, 0, len(e.specs))
@@ -154,21 +156,7 @@ func (e *Engine) names() []string {
 	return out
 }
 
-// ToFHIR transforms an application data map into a FHIR R4 resource map according to mappingName.
-func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]any, error) {
-	spec, ok := e.GetSpec(mappingName)
-	if !ok {
-		return nil, MissingMappingError(mappingName, e.names())
-	}
-
-	return e.Transform(spec, source)
-}
-
-// Transform applies a particular mapping so callers can validate against that same revision.
-func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string]any, error) {
-	if spec == nil {
-		return nil, fmt.Errorf("mapping spec is nil")
-	}
+func (e *Engine) resolveProfile(spec *MappingSpec) (profiles.MappingProfile, error) {
 	e.mu.Lock()
 	e.ensureRegistries()
 	e.mu.Unlock()
@@ -180,30 +168,51 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 	if profileTarget == "" {
 		profileTarget = spec.Resource
 	}
-	prof, _, err := e.profiles.ResolveProfile(guide, spec.Version, profileTarget)
-	if err != nil {
-		// A misspelled/unknown guide must never silently degrade to base R4
-		// validation. Only an unregistered profile on a *known* guide may fall
-		// back to the base resource.
-		if _, guideErr := e.profiles.ResolveGuide(string(guide)); guideErr != nil {
-			return nil, guideErr
-		}
-		if spec.Profile != "" || spec.Resource == "" || errors.Is(err, profiles.ErrAmbiguousProfile) {
-			return nil, err
-		}
+	prof, err := e.profiles.ResolveMappingProfile(guide, spec.Version, profileTarget)
+	if err == nil || spec.Profile != "" || spec.Resource == "" || errors.Is(err, profiles.ErrAmbiguousProfile) {
+		return prof, err
+	}
+	// A resource-only mapping can run without profile metadata when its installed guide has no matching profile.
+	desc, guideErr := e.profiles.ResolveGuide(string(guide))
+	if guideErr != nil || (spec.Version != "" && spec.Version != desc.Version) {
+		return prof, err
+	}
+	return prof, nil
+}
+
+// ToFHIR transforms an application data map into a FHIR R4 resource map according to mappingName.
+func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]any, error) {
+	e.mu.RLock()
+	spec, ok := e.specs[mappingName]
+	e.mu.RUnlock()
+	if !ok {
+		return nil, MissingMappingError(mappingName, e.Names())
 	}
 
+	return e.Transform(spec, source)
+}
+
+// Transform applies a particular mapping so callers can validate against that same revision.
+func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string]any, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("mapping spec is nil")
+	}
+	prof, err := e.resolveProfile(spec)
+	if err != nil {
+		return nil, err
+	}
+
+	identity := prof.Identity()
 	resType := spec.Resource
-	if resType == "" && prof != nil {
-		resType = prof.ResourceType
+	if resType == "" {
+		resType = identity.ResourceType
 	}
 	out := map[string]any{
 		"resourceType": resType,
 	}
-	if prof != nil && prof.CanonicalURL != "" {
-		canonical := prof.CanonicalURL
-		if el := prof.Elements[resType+".meta.profile"]; el.DeclaredCanonical != "" {
-			canonical = el.DeclaredCanonical
+	if canonical := identity.CanonicalURL; canonical != "" {
+		if fixed := prof.DeclaredCanonical(resType + ".meta.profile"); fixed != "" {
+			canonical = fixed
 		}
 		out["meta"] = map[string]any{
 			"profile": []any{canonical},
@@ -211,12 +220,7 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 	}
 
 	// Apply safe mapping-level defaults in deterministic order
-	defaultPaths := make([]string, 0, len(spec.Defaults))
-	for path := range spec.Defaults {
-		defaultPaths = append(defaultPaths, path)
-	}
-	sort.Strings(defaultPaths)
-	for _, path := range defaultPaths {
+	for _, path := range slices.Sorted(maps.Keys(spec.Defaults)) {
 		if err := setPathValue(out, path, cloneValue(spec.Defaults[path]), prof, ""); err != nil {
 			return nil, fmt.Errorf("applying default %q: %w", path, err)
 		}
@@ -224,13 +228,7 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 
 	// Apply field mappings in deterministic order so array slices (e.g. identifier[])
 	// are emitted consistently across runs.
-	fieldNames := make([]string, 0, len(spec.Fields))
-	for fieldName := range spec.Fields {
-		fieldNames = append(fieldNames, fieldName)
-	}
-	sort.Strings(fieldNames)
-
-	for _, fieldName := range fieldNames {
+	for _, fieldName := range slices.Sorted(maps.Keys(spec.Fields)) {
 		fm := spec.Fields[fieldName]
 		rawVal, exists := lookupSourceValue(source, fieldName)
 		rules := fm.Rules()
@@ -270,9 +268,11 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 
 // FromFHIR converts a FHIR R4 resource back into the application's field structure.
 func (e *Engine) FromFHIR(mappingName string, fhirResource map[string]any) (map[string]any, error) {
-	spec, ok := e.GetSpec(mappingName)
+	e.mu.RLock()
+	spec, ok := e.specs[mappingName]
+	e.mu.RUnlock()
 	if !ok {
-		return nil, MissingMappingError(mappingName, e.names())
+		return nil, MissingMappingError(mappingName, e.Names())
 	}
 	return e.ReverseTransform(spec, fhirResource)
 }
@@ -282,18 +282,10 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 	if spec == nil {
 		return nil, fmt.Errorf("mapping spec is nil")
 	}
-	e.mu.Lock()
-	e.ensureRegistries()
-	e.mu.Unlock()
-	guide := spec.Guide
-	if guide == "" {
-		guide = profiles.GuideCore
+	prof, err := e.resolveProfile(spec)
+	if err != nil {
+		return nil, err
 	}
-	profileTarget := spec.Profile
-	if profileTarget == "" {
-		profileTarget = spec.Resource
-	}
-	prof, _, _ := e.profiles.ResolveProfile(guide, spec.Version, profileTarget)
 
 	out := make(map[string]any)
 	mappedRoots := map[string]bool{
@@ -301,7 +293,8 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 		"meta":         true,
 	}
 
-	for fieldName, fm := range spec.Fields {
+	for _, fieldName := range slices.Sorted(maps.Keys(spec.Fields)) {
+		fm := spec.Fields[fieldName]
 		rules := fm.Rules()
 		var collectedParts []string
 		var gotValue any
@@ -329,7 +322,7 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 		if isMultiSplit && len(collectedParts) > 0 {
 			setNestedAppField(out, fieldName, strings.Join(collectedParts, " "))
 		} else if gotValue != nil {
-			setNestedAppField(out, fieldName, gotValue)
+			setNestedAppField(out, fieldName, cloneValue(gotValue))
 		}
 	}
 
@@ -337,7 +330,7 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 		unmapped := make(map[string]any)
 		for k, v := range fhirResource {
 			if !mappedRoots[k] {
-				unmapped[k] = v
+				unmapped[k] = cloneValue(v)
 			}
 		}
 		if len(unmapped) > 0 {
@@ -445,6 +438,9 @@ func (e *Engine) applyForwardTransform(val any, rule TargetRule) (any, error) {
 		}
 		return coding, nil
 	case "money_kes":
+		if num, ok := val.(json.Number); ok {
+			return map[string]any{"value": num, "currency": "KES"}, nil
+		}
 		num, err := toFloat64(val)
 		if err != nil {
 			return nil, fmt.Errorf("invalid KES amount %v: %w", val, err)
@@ -686,7 +682,7 @@ func setNestedAppField(out map[string]any, fieldPath string, val any) {
 	cur[parts[len(parts)-1]] = val
 }
 
-func setPathValue(root map[string]any, path string, val any, prof *profiles.ProfileDefinition, explicitSystem string) error {
+func setPathValue(root map[string]any, path string, val any, prof profiles.MappingProfile, explicitSystem string) error {
 	segs, err := parsePath(path)
 	if err != nil {
 		return err
@@ -761,7 +757,7 @@ func setPathValue(root map[string]any, path string, val any, prof *profiles.Prof
 	return nil
 }
 
-func getPathValue(root map[string]any, path string, prof *profiles.ProfileDefinition, explicitSystem string) (any, bool) {
+func getPathValue(root map[string]any, path string, prof profiles.MappingProfile, explicitSystem string) (any, bool) {
 	segs, err := parsePath(path)
 	if err != nil {
 		return nil, false
@@ -809,28 +805,23 @@ func getPathValue(root map[string]any, path string, prof *profiles.ProfileDefini
 	return cur, true
 }
 
-func resolveSliceDiscriminator(prof *profiles.ProfileDefinition, resType, fieldName, sliceName, explicitSystem string) (string, string) {
+func resolveSliceDiscriminator(prof profiles.MappingProfile, resType, fieldName, sliceName, explicitSystem string) (string, string) {
 	if explicitSystem != "" {
 		if fieldName == "extension" {
 			return "url", explicitSystem
 		}
 		return "system", explicitSystem
 	}
-	if prof != nil && prof.Slices != nil {
-		if sliceMap, ok := prof.Slices[resType+"."+fieldName]; ok {
-			if sd, ok := sliceMap[sliceName]; ok {
-				if sd.ExtensionURL != "" {
-					return "url", sd.ExtensionURL
-				}
-				if sd.FixedSystem != "" {
-					return "system", sd.FixedSystem
-				}
-			}
-		}
-		if fieldName == "extension" && prof.Extensions != nil {
-			if extURL, ok := prof.Extensions[sliceName]; ok {
-				return "url", extURL
-			}
+	sd := prof.Slice(resType+"."+fieldName, sliceName)
+	if sd.ExtensionURL != "" {
+		return "url", sd.ExtensionURL
+	}
+	if sd.FixedSystem != "" {
+		return "system", sd.FixedSystem
+	}
+	if fieldName == "extension" {
+		if extURL := prof.ExtensionURL(sliceName); extURL != "" {
+			return "url", extURL
 		}
 	}
 	if sys, ok := terminology.KenyaIdentifierSystems[sliceName]; ok {
@@ -882,7 +873,9 @@ func cloneValueDepth(v any, depth int) any {
 		}
 		return a
 	case []string:
-		return append([]string(nil), x...)
+		return slices.Clone(x)
+	case map[string]string:
+		return maps.Clone(x)
 	case []map[string]any:
 		a := make([]map[string]any, len(x))
 		for i, m := range x {

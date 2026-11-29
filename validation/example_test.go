@@ -3,9 +3,9 @@ package validation_test
 import (
 	"fmt"
 
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/terminology"
-	"github.com/kenya-fhir/kenya-fhir/validation"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/terminology"
+	"github.com/mwangigitau/kenya-fhir/validation"
 )
 
 func ExampleValidator_ValidateResource() {

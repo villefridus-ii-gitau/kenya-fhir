@@ -12,23 +12,27 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gofhir/validator/v2/pkg/logger"
 
-	"github.com/kenya-fhir/kenya-fhir/api"
-	"github.com/kenya-fhir/kenya-fhir/engine"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/routes"
-	_ "github.com/kenya-fhir/kenya-fhir/sources/sql/drivers"
-	"github.com/kenya-fhir/kenya-fhir/verify"
+	"github.com/mwangigitau/kenya-fhir/api"
+	"github.com/mwangigitau/kenya-fhir/engine"
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/routes"
+	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
+	"github.com/mwangigitau/kenya-fhir/verify"
 )
 
 func main() {
@@ -123,7 +127,7 @@ func main() {
 		raw, err := os.ReadFile(*inputPath)
 		must(err)
 		var rec map[string]any
-		must(json.Unmarshal(raw, &rec))
+		must(jsonutil.Unmarshal(raw, &rec))
 		res, err := adapter.ToFHIR(*mappingName, rec)
 		must(err)
 		out, _ := json.MarshalIndent(res, "", "  ")
@@ -165,14 +169,17 @@ func main() {
 				Version, Profile string
 				Resource         map[string]any
 			}
-			if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+			if err := jsonutil.Unmarshal(scanner.Bytes(), &req); err != nil {
 				must(out.Encode(map[string]any{"error": "invalid JSON validation request"}))
 				continue
 			}
 			if req.Guide == "" {
 				req.Guide = profiles.GuideCore
 			}
-			must(out.Encode(adapter.Validator().ValidateContext(context.Background(), req.Guide, req.Version, req.Profile, req.Resource)))
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			result := adapter.Validator().ValidateContext(ctx, req.Guide, req.Version, req.Profile, req.Resource)
+			cancel()
+			must(out.Encode(result))
 		}
 		must(scanner.Err())
 	case "validate":
@@ -193,7 +200,7 @@ func main() {
 		raw, err := os.ReadFile(*inputPath)
 		must(err)
 		var resMap map[string]any
-		must(json.Unmarshal(raw, &resMap))
+		must(jsonutil.Unmarshal(raw, &resMap))
 		valRes := adapter.Validate(resMap, *profile)
 		out, _ := json.MarshalIndent(valRes, "", "  ")
 		fmt.Println(string(out))
@@ -378,10 +385,30 @@ func main() {
 			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		}
 		fmt.Fprintf(os.Stderr, "kenya-fhir listening on %s\n", *addr)
-		if tlsEnabled {
-			must(server.ListenAndServeTLS(*cert, *key))
-		} else {
-			must(server.ListenAndServe())
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		serveErr := make(chan error, 1)
+		go func() {
+			if tlsEnabled {
+				serveErr <- server.ListenAndServeTLS(*cert, *key)
+				return
+			}
+			serveErr <- server.ListenAndServe()
+		}()
+		select {
+		case err := <-serveErr:
+			must(err)
+		case <-ctx.Done():
+			stop()
+			drainCtx, cancel := context.WithTimeout(context.Background(), server.WriteTimeout)
+			defer cancel()
+			if err := server.Shutdown(drainCtx); err != nil {
+				_ = server.Close()
+				must(err)
+			}
+			if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+				must(err)
+			}
 		}
 
 	default:

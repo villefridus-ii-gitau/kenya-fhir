@@ -234,16 +234,14 @@ Changes are labelled `ADDED_MANDATORY`, `CARDINALITY_TIGHTENED`,
 
 ## Performance notes (optional)
 
-The benchmark command below measures repeated Core Patient validation and strict
-eClaims transformation after guides are loaded:
+Measure repeated Core Patient validation and strict eClaims transformation
+after guide compilation with the package cache used by your deployment.
 
 ```bash
 go test -p 1 -run '^$' -bench '^(BenchmarkKenyaCorePatient|BenchmarkKenyaEClaimsTransform)$' \
   -benchmem -benchtime=2s -count=3 ./validation ./engine
 ```
 
-Reference numbers from the maintainers' machine (Go 1.27.4, Intel Core i5-8500,
-Linux/amd64, pinned cache): about 0.250 ms and 74 KiB per Core validation, and
-1.321 ms and 451 KiB per strict eClaims transformation. These exclude startup,
-database access and network time, so measure your own workload before sizing
-hardware.
+Compare both time and bytes allocated per operation. These benchmarks measure
+local transformation and validation. Database access and network round trips
+need their own measurements.

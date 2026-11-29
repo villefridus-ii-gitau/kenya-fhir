@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 
-import { KenyaFHIRClient, PREDEFINED_ROUTES } from './index.ts';
+import { KenyaFHIRClient, PREDEFINED_ROUTES } from './dist/index.js';
 
 test('misused TypeScript SDK inputs are rejected with suggestions', async () => {
   assert.throws(() => new KenyaFHIRClient('not a url'), /Invalid engine URL/);
   assert.throws(() => new KenyaFHIRClient(''), /non-empty string/);
+  assert.throws(() => new KenyaFHIRClient('https://engine.example.test/fhir?'), /without credentials/);
 
   const client = new KenyaFHIRClient('http://127.0.0.1:1');
+  const prefixed = new KenyaFHIRClient('http://127.0.0.1:1/api/fhir');
+  await assert.rejects(() => prefixed.callRoute('/../other', {}), /configured engine URL/);
 
   await assert.rejects(() => client.listProfiles('coree' as never), /did you mean 'core'/);
   await assert.rejects(

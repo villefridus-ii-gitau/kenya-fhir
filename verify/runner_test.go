@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kenya-fhir/kenya-fhir/api"
-	"github.com/kenya-fhir/kenya-fhir/engine"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	_ "github.com/kenya-fhir/kenya-fhir/sources/sql/drivers"
-	"github.com/kenya-fhir/kenya-fhir/verify"
+	"github.com/mwangigitau/kenya-fhir/api"
+	"github.com/mwangigitau/kenya-fhir/engine"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
+	"github.com/mwangigitau/kenya-fhir/verify"
 )
 
 func TestVerifyRemoteTransport(t *testing.T) {

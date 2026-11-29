@@ -1,0 +1,86 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            go: '1.26.x'
+          - os: ubuntu-latest
+            go: '1.27.x'
+            race: true
+          - os: macos-latest
+            go: '1.27.x'
+          - os: windows-latest
+            go: '1.27.x'
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -p 2 ./...
+      - if: matrix.race
+        run: go test -race -p 1 ./...
+        env:
+          CGO_ENABLED: '1'
+      - if: matrix.race
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: go build -o bin/kenya-fhir ./cli
+      - run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP" ./sdk/python
+          wheel=("$RUNNER_TEMP"/kenya_fhir-*.whl)
+          python -m pip install "${wheel[0]}[yaml]"
+          KENYA_FHIR_CLI="$PWD/bin/kenya-fhir" python -m unittest discover -s sdk/python/tests
+
+  typescript:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['22', '24']
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: |
+          package=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
+          consumer="$RUNNER_TEMP/ts-consumer"
+          npm install --prefix "$consumer" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/$package"
+          cd "$consumer"
+          node --input-type=module -e 'import { KenyaFHIRClient } from "@kenya-fhir/sdk"; new KenyaFHIRClient()'

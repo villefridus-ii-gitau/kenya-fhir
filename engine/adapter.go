@@ -10,20 +10,22 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/kenya-fhir/kenya-fhir/exchange"
-	"github.com/kenya-fhir/kenya-fhir/internal/limits"
-	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
-	"github.com/kenya-fhir/kenya-fhir/mapping"
-	"github.com/kenya-fhir/kenya-fhir/profiles"
-	"github.com/kenya-fhir/kenya-fhir/sources"
-	"github.com/kenya-fhir/kenya-fhir/terminology"
-	"github.com/kenya-fhir/kenya-fhir/validation"
+	"github.com/mwangigitau/kenya-fhir/exchange"
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
+	"github.com/mwangigitau/kenya-fhir/internal/limits"
+	"github.com/mwangigitau/kenya-fhir/internal/suggest"
+	"github.com/mwangigitau/kenya-fhir/mapping"
+	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/sources"
+	"github.com/mwangigitau/kenya-fhir/terminology"
+	"github.com/mwangigitau/kenya-fhir/validation"
 )
 
 // Config configures a FHIRAdapter instance.
@@ -64,6 +66,11 @@ var validBundleTypes = []string{
 
 // Request methods supported for transaction/batch Bundle entries.
 var validBundleMethods = []string{"POST", "PUT"}
+
+var (
+	resourceTypePattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,63}$`)
+	resourceIDPattern   = regexp.MustCompile(`^[A-Za-z0-9.-]{1,64}$`)
+)
 
 // BundleItem defines a source record or pre-built FHIR resource to include in a Bundle.
 // Supply either Resource, MappingName (a previously registered mapping), or
@@ -182,17 +189,6 @@ func (a *FHIRAdapter) SourceConnector() sources.Connector {
 	return a.cfg.SourceConnector
 }
 
-// mappingNames returns the registered mapping names, used to suggest a close
-// match when a caller mistypes a mapping name.
-func (a *FHIRAdapter) mappingNames() []string {
-	specs := a.mapper.ListSpecs()
-	names := make([]string, 0, len(specs))
-	for _, spec := range specs {
-		names = append(names, spec.Name)
-	}
-	return names
-}
-
 // RegisterMapping registers a mapping specification from YAML or JSON bytes.
 func (a *FHIRAdapter) RegisterMapping(raw []byte) (*mapping.MappingSpec, error) {
 	if err := a.ready(); err != nil {
@@ -218,13 +214,16 @@ func (a *FHIRAdapter) ToFHIRContext(ctx context.Context, mappingName string, rec
 	}
 	spec, ok := a.mapper.GetSpec(mappingName)
 	if !ok {
-		return nil, mapping.MissingMappingError(mappingName, a.mappingNames())
+		return nil, mapping.MissingMappingError(mappingName, a.mapper.Names())
 	}
 	return a.transformSpec(ctx, spec, record)
 }
 
 // transformSpec transforms a parsed mapping without mutating adapter state.
 func (a *FHIRAdapter) transformSpec(ctx context.Context, spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if spec == nil {
 		return nil, fmt.Errorf("mapping spec is nil")
 	}
@@ -328,7 +327,7 @@ func (a *FHIRAdapter) FromFHIRContext(ctx context.Context, mappingName string, f
 	}
 	spec, ok := a.mapper.GetSpec(mappingName)
 	if !ok {
-		return nil, mapping.MissingMappingError(mappingName, a.mappingNames())
+		return nil, mapping.MissingMappingError(mappingName, a.mapper.Names())
 	}
 	return a.reverseSpec(ctx, spec, resMap, strict)
 }
@@ -383,13 +382,13 @@ func decodeFHIRInput(fhirInput any) (map[string]any, error) {
 		return v, nil
 	case []byte:
 		var out map[string]any
-		if err := json.Unmarshal(v, &out); err != nil {
+		if err := jsonutil.Unmarshal(v, &out); err != nil {
 			return nil, fmt.Errorf("parsing FHIR JSON: %w", err)
 		}
 		return out, nil
 	case string:
 		var out map[string]any
-		if err := json.Unmarshal([]byte(v), &out); err != nil {
+		if err := jsonutil.Decode(strings.NewReader(v), &out); err != nil {
 			return nil, fmt.Errorf("parsing FHIR JSON: %w", err)
 		}
 		return out, nil
@@ -399,6 +398,9 @@ func decodeFHIRInput(fhirInput any) (map[string]any, error) {
 }
 
 func (a *FHIRAdapter) reverseSpec(ctx context.Context, spec *mapping.MappingSpec, resMap map[string]any, strict bool) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if spec == nil {
 		return nil, fmt.Errorf("mapping spec is nil")
 	}
@@ -439,15 +441,16 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 		return nil, validation.ValidationResult{}, fmt.Errorf("invalid bundle type %q (allowed: %s)%s",
 			opts.Type, strings.Join(validBundleTypes, ", "), suggest.Hint(opts.Type, validBundleTypes))
 	}
+	opts.Timestamp = strings.TrimSpace(opts.Timestamp)
 	if opts.Timestamp == "" {
 		opts.Timestamp = time.Now().UTC().Format(time.RFC3339)
-	} else if _, err := time.Parse(time.RFC3339, strings.TrimSpace(opts.Timestamp)); err != nil {
+	} else if _, err := time.Parse(time.RFC3339, opts.Timestamp); err != nil {
 		return nil, validation.ValidationResult{}, fmt.Errorf("invalid bundle timestamp %q: %w", opts.Timestamp, err)
 	}
 
 	if opts.FullURLBase != "" {
 		u, err := url.Parse(opts.FullURLBase)
-		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(opts.FullURLBase, "#") {
 			return nil, validation.ValidationResult{}, fmt.Errorf("invalid fullUrl base")
 		}
 	}
@@ -456,6 +459,9 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 	fullURLByLogical := make(map[string]string)
 
 	for idx, item := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, validation.ValidationResult{}, err
+		}
 		if method := strings.ToUpper(strings.TrimSpace(item.Method)); method != "" && !slices.Contains(validBundleMethods, method) {
 			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d has invalid method %q (allowed: %s)%s",
 				idx, item.Method, strings.Join(validBundleMethods, ", "), suggest.Hint(method, validBundleMethods))
@@ -483,7 +489,7 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 					return nil, validation.ValidationResult{}, err
 				}
 				res = nil
-				if err = json.Unmarshal(raw, &res); err != nil {
+				if err = jsonutil.Unmarshal(raw, &res); err != nil {
 					return nil, validation.ValidationResult{}, err
 				}
 			}
@@ -508,6 +514,12 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 		}
 		rt, _ := res["resourceType"].(string)
 		id, _ := res["id"].(string)
+		if !resourceTypePattern.MatchString(rt) {
+			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d has invalid resourceType", idx)
+		}
+		if _, hasID := res["id"]; hasID && (!resourceIDPattern.MatchString(id) || id == "." || id == "..") {
+			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d has invalid resource id", idx)
+		}
 		var fullURL string
 		if !opts.UseUUIDs && opts.FullURLBase != "" && rt != "" && id != "" {
 			fullURL = strings.TrimRight(opts.FullURLBase, "/") + "/" + rt + "/" + id
@@ -587,7 +599,7 @@ func (a *FHIRAdapter) ExportStructureMap(mappingName string) (map[string]any, er
 	}
 	spec, ok := a.mapper.GetSpec(mappingName)
 	if !ok {
-		return nil, mapping.MissingMappingError(mappingName, a.mappingNames())
+		return nil, mapping.MissingMappingError(mappingName, a.mapper.Names())
 	}
 	prof, _, _ := a.profiles.ResolveProfile(spec.Guide, spec.Version, spec.Profile)
 	return mapping.ExportStructureMap(spec, prof), nil
@@ -626,10 +638,10 @@ func (a *FHIRAdapter) FetchAndTransform(ctx context.Context, mappingName, collec
 		return nil, err
 	}
 	if sources.IsNilConnector(a.cfg.SourceConnector) {
-		return nil, fmt.Errorf("Mode B FetchAndTransform requires SourceConnector to be configured")
+		return nil, fmt.Errorf("a SourceConnector is required for managed transformation")
 	}
 	if strings.TrimSpace(collection) == "" {
-		return nil, fmt.Errorf("Mode B FetchAndTransform requires a collection/table name")
+		return nil, fmt.Errorf("a collection or table name is required for managed transformation")
 	}
 	if opts.Limit < 0 || opts.Offset < 0 {
 		return nil, fmt.Errorf("query limit and offset must be nonnegative")
@@ -658,7 +670,7 @@ func (a *FHIRAdapter) ExchangeBundle(ctx context.Context, bundle map[string]any)
 		return nil, err
 	}
 	if a.cfg.ExchangeClient == nil {
-		return nil, fmt.Errorf("ExchangeBundle requires ExchangeClient to be configured")
+		return nil, fmt.Errorf("an ExchangeClient is required for bundle submission")
 	}
 	if bundle["resourceType"] != "Bundle" {
 		return nil, fmt.Errorf("expected a Bundle")

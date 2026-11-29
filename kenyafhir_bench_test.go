@@ -3,7 +3,7 @@ package kenyafhir_test
 import (
 	"testing"
 
-	kenyafhir "github.com/kenya-fhir/kenya-fhir"
+	kenyafhir "github.com/mwangigitau/kenya-fhir"
 )
 
 func BenchmarkOneShotTransform(b *testing.B) {

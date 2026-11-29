@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/kenya-fhir/kenya-fhir/internal/suggest"
+	"github.com/mwangigitau/kenya-fhir/internal/suggest"
 )
 
 // GuideID identifies one of the six official Kenya DHA FHIR Implementation Guides.
@@ -345,6 +345,57 @@ func (r *Registry) ResolveProfile(guide GuideID, version string, profileOrResour
 		return nil, cloneGuide(g), err
 	}
 	return cloneProfile(p), cloneGuide(g), nil
+}
+
+// MappingProfile is a read-only view of the profile data needed for mapping.
+// A registry update leaves existing views valid for their original revision.
+type MappingProfile struct {
+	definition *ProfileDefinition
+}
+
+// ResolveMappingProfile resolves a mapping's profile without copying its element tree.
+func (r *Registry) ResolveMappingProfile(guide GuideID, version, hint string) (MappingProfile, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	g, err := r.resolveGuide(string(guide))
+	if err != nil {
+		return MappingProfile{}, err
+	}
+	p, err := r.resolveProfile(g, version, hint)
+	return MappingProfile{definition: p}, err
+}
+
+// Identity returns the profile's identifying fields or an empty identity.
+func (p MappingProfile) Identity() ProfileIdentity {
+	if p.definition == nil {
+		return ProfileIdentity{}
+	}
+	d := p.definition
+	return ProfileIdentity{d.ID, d.CanonicalURL, d.Version, d.ResourceType}
+}
+
+// DeclaredCanonical returns a fixed canonical declared at an element path.
+func (p MappingProfile) DeclaredCanonical(path string) string {
+	if p.definition == nil {
+		return ""
+	}
+	return p.definition.Elements[path].DeclaredCanonical
+}
+
+// Slice returns the slice constraint at the element path, if present.
+func (p MappingProfile) Slice(path, name string) SliceDefinition {
+	if p.definition == nil {
+		return SliceDefinition{}
+	}
+	return p.definition.Slices[path][name]
+}
+
+// ExtensionURL returns the canonical URL registered for an extension slice.
+func (p MappingProfile) ExtensionURL(name string) string {
+	if p.definition == nil {
+		return ""
+	}
+	return p.definition.Extensions[name]
 }
 
 // ProfileIdentity identifies a published StructureDefinition without copying its element tree.

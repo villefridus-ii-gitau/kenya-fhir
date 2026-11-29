@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/kenya-fhir/kenya-fhir/mapping"
-	kenyafhir "github.com/kenya-fhir/kenya-fhir/sdk/go"
-	"github.com/kenya-fhir/kenya-fhir/terminology"
+	"github.com/mwangigitau/kenya-fhir/mapping"
+	kenyafhir "github.com/mwangigitau/kenya-fhir/sdk/go"
+	"github.com/mwangigitau/kenya-fhir/terminology"
 )
 
 func main() {
