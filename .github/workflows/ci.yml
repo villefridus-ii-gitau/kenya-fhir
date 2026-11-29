@@ -31,6 +31,10 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
       - run: go mod verify
+      - name: Check Go module drift
+        run: go mod tidy -diff
+      - name: Check migration guard
+        run: ./scripts/check-migrations.sh --self-test && ./scripts/check-migrations.sh .
       - run: go vet ./...
       - run: go test -p 2 ./...
       - if: matrix.race
