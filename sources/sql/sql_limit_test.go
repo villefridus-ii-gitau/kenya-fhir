@@ -3,11 +3,21 @@ package sql
 import (
 	"context"
 	stdsql "database/sql"
+	"errors"
 	"testing"
 
 	"github.com/mwangigitau/kenya-fhir/sources"
 	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
 )
+
+func TestOpenContextRejectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	conn, err := OpenContext(ctx, DialectSQLite, ":memory:", "")
+	if conn != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation, got connector %v, error %v", conn, err)
+	}
+}
 
 func TestStreamRecordsRespectsLimit(t *testing.T) {
 	db, err := stdsql.Open("sqlite", ":memory:")

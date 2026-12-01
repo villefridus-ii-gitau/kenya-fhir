@@ -425,6 +425,17 @@ func (r *Registry) ValidationTarget(guide GuideID, version, hint string) (*Guide
 	return desc, r.archives[g.ID], profile, nil
 }
 
+// HasProfileCanonical reports whether canonical identifies an installed
+// resource profile of this type in the selected guide. Versioned canonicals
+// must match the installed profile version.
+func (r *Registry) HasProfileCanonical(guide GuideID, resourceType, canonical string) bool {
+	url, version, versioned := strings.Cut(canonical, "|")
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p := r.profiles[canonicalKey{guide, url}]
+	return p != nil && p.Kind == "resource" && p.ResourceType == resourceType && (!versioned || version == p.Version)
+}
+
 // The caller holds the registry's read lock.
 func (r *Registry) resolveProfile(g *GuideDescriptor, version, hint string) (*ProfileDefinition, error) {
 	if version != "" && version != g.Version {

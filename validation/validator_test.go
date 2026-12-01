@@ -282,6 +282,32 @@ func TestValidateEClaimsDraftNoticeAndBundle(t *testing.T) {
 	}
 }
 
+func TestBundleBaseDeclarationStillRequiresGuideProfile(t *testing.T) {
+	v := NewValidatorWithPackageCache(nil, "")
+	const base = "http://hl7.org/fhir/StructureDefinition/"
+	patient := map[string]any{
+		"resourceType": "Patient",
+		"id":           "P1",
+		"meta":         map[string]any{"profile": []string{base + "Patient|4.0.1"}},
+	}
+	bundle := map[string]any{
+		"resourceType": "Bundle",
+		"type":         "collection",
+		"entry":        []map[string]any{{"resource": patient, "fullUrl": "https://example.invalid/Patient/P1"}},
+	}
+	baseReport := v.ValidateResource(profiles.GuideCore, "", base+"Bundle", bundle)
+	if !baseReport.Valid {
+		t.Fatalf("fixture should pass base R4 validation: %+v", baseReport.Issues)
+	}
+	report := v.ValidateBundle(profiles.GuideCore, "", bundle)
+	for _, issue := range report.Issues {
+		if !report.Valid && issue.Code == "REQUIRED_FIELD_MISSING" && issue.Path == "Bundle.entry[0].resource.name" {
+			return
+		}
+	}
+	t.Fatalf("expected the national profile's Patient.name requirement, got %+v", report)
+}
+
 func TestPublishedPatientInvariantAndConcurrentValidation(t *testing.T) {
 	raw, err := os.ReadFile("../examples/data/valid_patient_fhir.json")
 	if err != nil {

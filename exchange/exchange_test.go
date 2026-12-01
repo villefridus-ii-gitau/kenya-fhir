@@ -167,3 +167,49 @@ func TestNonRetryableAndContextCancelStopsRetries(t *testing.T) {
 		t.Fatalf("expected immediate exit on cancel after 1 attempt, took %v calls=%d", time.Since(start), slowCalls.Load())
 	}
 }
+
+func TestCallerIdempotencyKeyAcrossSubmissions(t *testing.T) {
+	const key = "rev-08b0315d5ce2405e"
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Idempotency-Key"); got != key {
+			t.Errorf("want replay key %q, got %q", key, got)
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	client := NewClient(Config{BaseURL: srv.URL, InitialBackoff: time.Millisecond})
+	bundle := map[string]any{"resourceType": "Bundle"}
+	first, err := client.SubmitBundleWithOptions(t.Context(), bundle, SubmissionOptions{IdempotencyKey: key, DisableRetries: true})
+	if err == nil || first == nil || first.StatusCode != http.StatusServiceUnavailable || first.Audit.Attempts != 1 {
+		t.Fatalf("expected single HTTP 503, got %+v, %v", first, err)
+	}
+	second, err := client.SubmitBundleWithOptions(t.Context(), bundle, SubmissionOptions{IdempotencyKey: key})
+	if err != nil || second.IdempotencyKey != key || second.Audit.IdempotencyKey != "" || calls.Load() != 2 {
+		t.Fatalf("expected success with replay key kept out of audit log, got %+v, %v", second, err)
+	}
+	if resp, err := client.SubmitBundleWithOptions(t.Context(), bundle, SubmissionOptions{IdempotencyKey: "invalid key"}); err == nil || resp != nil || calls.Load() != 2 {
+		t.Fatalf("invalid key should fail before network access, got %+v, %v", resp, err)
+	}
+}
+
+func TestRetryAfterLongerThanAutomaticWaitReturnsStatus(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	client := NewClient(Config{BaseURL: srv.URL, InitialBackoff: time.Millisecond})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	resp, err := client.SubmitResource(ctx, map[string]any{"resourceType": "Patient"})
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || resp == nil || resp.StatusCode != http.StatusTooManyRequests || calls.Load() != 1 {
+		t.Fatalf("expected one attempt and the remote status, got %+v, %v (%d calls)", resp, err, calls.Load())
+	}
+}

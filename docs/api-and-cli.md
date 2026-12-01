@@ -95,15 +95,20 @@ below. `--routes all` imports the ready-made domain paths described in
 For a non-loopback listener, supply `--tls-cert` and `--tls-key` and set
 `KENYA_FHIR_API_TOKEN`. Clients send `Authorization: Bearer <token>`. When using
 the CLI behind a reverse proxy, configure the token on the CLI even if the two
-processes communicate over loopback. When embedding with `MountRoutes`, put the
-handlers behind the host application's TLS and authentication middleware.
+processes communicate over loopback. An unauthenticated CLI listener requires
+a loopback connection and a loopback `Host` such as `localhost` or `127.0.0.1`.
+When embedding with `MountRoutes`, configure TLS, authentication and HTTP read,
+write and idle timeouts on the host server.
 
 `--allow-config-writes` enables mapping registration, route imports and inline
 mappings in HTTP Bundle requests. For routine clinical traffic, load mappings
 and custom routes at startup and keep this flag off. Use `--warm-guides` to load
 the guides needed by your service before accepting traffic. On `SIGTERM` or
 `Ctrl+C`, the CLI stops accepting connections and gives active requests up to
-60 seconds to finish.
+60 seconds to finish. The server admits up to eight concurrent requests by
+default, based on the available CPU slots. Embedders can configure this with
+`MountOptions.MaxConcurrentRequests`. The health endpoint remains available
+when the request limit is reached.
 
 ---
 
@@ -167,6 +172,10 @@ curl -s -X POST http://localhost:8080/v1/validate \
   -H 'Content-Type: application/json' \
   -d '{"guide":"core","profile":"kenya-core-patient","resource":{"resourceType":"Patient","id":"P1"}}'
 ```
+
+Omit `guide` to use the adapter's configured guide (`serve --guide`, which
+defaults to `core`). A validation response uses HTTP 200 and reports conformance
+in its `valid` field.
 
 ### Compose a Bundle
 
@@ -252,5 +261,5 @@ curl -s -X POST http://localhost:8080/v1/verify/run \
 
 Input errors generally include an `error` field. Request bodies accept a single
 JSON object of at most 4 MiB. Numeric literals retain their precision when
-decoded. Treat validation and verification reports as clinical data when
-storing or logging them.
+decoded. Treat validation and verification reports as clinical data and keep
+them out of routine request logs.

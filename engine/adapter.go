@@ -212,15 +212,35 @@ func (a *FHIRAdapter) ToFHIRContext(ctx context.Context, mappingName string, rec
 	if err := a.ready(); err != nil {
 		return nil, err
 	}
-	spec, ok := a.mapper.GetSpec(mappingName)
-	if !ok {
-		return nil, mapping.MissingMappingError(mappingName, a.mapper.Names())
+	spec, err := a.mappingSpec(mappingName)
+	if err != nil {
+		return nil, err
 	}
 	return a.transformSpec(ctx, spec, record)
 }
 
-// transformSpec transforms a parsed mapping without mutating adapter state.
+func (a *FHIRAdapter) mappingSpec(name string) (*mapping.MappingSpec, error) {
+	spec, ok := a.mapper.GetSpec(name)
+	if !ok {
+		return nil, mapping.MissingMappingError(name, a.mapper.Names())
+	}
+	return spec, nil
+}
+
 func (a *FHIRAdapter) transformSpec(ctx context.Context, spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
+	result, err := a.transformRecord(ctx, spec, record)
+	if err != nil {
+		return result, err
+	}
+	result.JSON, err = json.MarshalIndent(result.Resource, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// transformRecord maps and validates the same revision without formatting JSON.
+func (a *FHIRAdapter) transformRecord(ctx context.Context, spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -232,18 +252,11 @@ func (a *FHIRAdapter) transformSpec(ctx context.Context, spec *mapping.MappingSp
 		return nil, err
 	}
 	valRes := a.validateMapping(ctx, spec, res)
+	result := &TransformResult{Resource: res, Validation: valRes}
 	if a.cfg.StrictValidation && !valRes.Valid {
-		return &TransformResult{Resource: res, Validation: valRes}, validationError(valRes)
+		return result, validationError(valRes)
 	}
-	jsonBytes, err := json.MarshalIndent(res, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return &TransformResult{
-		Resource:   res,
-		JSON:       jsonBytes,
-		Validation: valRes,
-	}, nil
+	return result, nil
 }
 
 // TransformSpec applies an already-parsed mapping with validation. The spec is
@@ -415,12 +428,25 @@ func (a *FHIRAdapter) reverseSpec(ctx context.Context, spec *mapping.MappingSpec
 
 // Validate validates a FHIR resource or Bundle against the adapter's configured guide.
 func (a *FHIRAdapter) Validate(resource map[string]any, profileHint string) validation.ValidationResult {
+	return a.ValidateForGuide(context.Background(), "", "", profileHint, resource)
+}
+
+// ValidateForGuide validates within ctx. An empty guide uses the adapter's
+// guide. An empty version uses the adapter's version for that guide or the
+// installed version for another guide.
+func (a *FHIRAdapter) ValidateForGuide(ctx context.Context, guide profiles.GuideID, version, profileHint string, resource map[string]any) validation.ValidationResult {
 	if err := a.ready(); err != nil {
 		return validation.ValidationResult{Valid: false, Issues: []validation.Issue{{
 			Severity: validation.SeverityError, Code: "ADAPTER_NOT_INITIALIZED", Message: err.Error(),
 		}}}
 	}
-	return a.validator.ValidateContext(context.Background(), a.cfg.Guide, a.cfg.Version, profileHint, resource)
+	if guide == "" {
+		guide = a.cfg.Guide
+	}
+	if version == "" && guide == a.cfg.Guide {
+		version = a.cfg.Version
+	}
+	return a.validator.ValidateContext(ctx, guide, version, profileHint, resource)
 }
 
 // ComposeBundle transforms a list of items, resolves intra-bundle references, builds a FHIR Bundle, and validates it.
@@ -493,22 +519,29 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 					return nil, validation.ValidationResult{}, err
 				}
 			}
-		} else if len(item.Mapping) > 0 {
-			spec, err := mapping.ParseMapping(item.Mapping)
+		} else if specified == 1 {
+			var spec *mapping.MappingSpec
+			var err error
+			if item.MappingName != "" {
+				spec, err = a.mappingSpec(item.MappingName)
+			} else {
+				spec, err = mapping.ParseMapping(item.Mapping)
+			}
 			if err != nil {
 				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d mapping: %w", idx, err)
 			}
-			tr, err := a.transformSpec(ctx, spec, item.Record)
+			tr, err := a.transformRecord(ctx, spec, item.Record)
 			if err != nil {
-				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d: %w", idx, err)
+				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d (%s): %w", idx, spec.Name, err)
 			}
 			res = tr.Resource
-		} else if item.MappingName != "" {
-			tr, err := a.ToFHIRContext(ctx, item.MappingName, item.Record)
-			if err != nil {
-				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d (%s): %w", idx, item.MappingName, err)
+			// Validation can exit before checking JSON when a profile is missing.
+			// Preserve the serialization error for an invalid mapped resource.
+			if !tr.Validation.Valid {
+				if _, err := json.Marshal(res); err != nil {
+					return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d (%s): %w", idx, spec.Name, err)
+				}
 			}
-			res = tr.Resource
 		} else {
 			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d must provide Resource or MappingName", idx)
 		}
@@ -666,6 +699,12 @@ func (a *FHIRAdapter) FetchAndTransform(ctx context.Context, mappingName, collec
 
 // ExchangeBundle submits a validated FHIR Bundle to HIE/SHA via the configured ExchangeClient.
 func (a *FHIRAdapter) ExchangeBundle(ctx context.Context, bundle map[string]any) (*exchange.ExchangeResponse, error) {
+	return a.ExchangeBundleWithOptions(ctx, bundle, exchange.SubmissionOptions{})
+}
+
+// ExchangeBundleWithOptions validates the Bundle and submits it with the
+// supplied idempotency key and retry settings.
+func (a *FHIRAdapter) ExchangeBundleWithOptions(ctx context.Context, bundle map[string]any, opts exchange.SubmissionOptions) (*exchange.ExchangeResponse, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
 	}
@@ -682,7 +721,7 @@ func (a *FHIRAdapter) ExchangeBundle(ctx context.Context, bundle map[string]any)
 	if !valRes.Valid {
 		return nil, fmt.Errorf("refusing to exchange invalid Bundle (%d errors)", valRes.ErrorCount())
 	}
-	return a.cfg.ExchangeClient.SubmitBundle(ctx, bundle)
+	return a.cfg.ExchangeClient.SubmitBundleWithOptions(ctx, bundle, opts)
 }
 
 func rewriteReferences(node any, mappingTable map[string]string) {

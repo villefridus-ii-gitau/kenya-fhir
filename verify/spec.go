@@ -5,12 +5,13 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
 )
 
 // DatabaseConfig configures a Mode B database or file source for a VerifySuite.
@@ -62,7 +63,7 @@ func ParseSuite(data []byte) (*VerifySuite, error) {
 	trimmed := strings.TrimSpace(string(data))
 	var suite VerifySuite
 	if strings.HasPrefix(trimmed, "{") {
-		if err := json.Unmarshal(data, &suite); err != nil {
+		if err := jsonutil.Unmarshal(data, &suite); err != nil {
 			return nil, fmt.Errorf("parsing JSON verify suite: %w", err)
 		}
 	} else {

@@ -1,9 +1,12 @@
 import builtins
 import json
+import subprocess
+import sys
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from kenya_fhir import FHIRAdapter, PREDEFINED_ROUTES
 from kenya_fhir.adapter import _parse_simple_yaml
@@ -15,6 +18,27 @@ DATA_DIR = REPO_ROOT / "examples" / "data"
 
 
 class TestPythonFHIRAdapter(unittest.TestCase):
+    def test_local_validator_timeout_restarts_process(self):
+        adapter = FHIRAdapter(validation_timeout=1)
+        self.addCleanup(adapter.close)
+        popen = subprocess.Popen
+        programs = iter((
+            "import time; time.sleep(60)",
+            'import sys; sys.stdin.readline(); print(\'{"valid": true}\', flush=True)',
+        ))
+        children = []
+
+        def start(_command, **kwargs):
+            child = popen([sys.executable, "-c", next(programs)], **kwargs)
+            children.append(child)
+            return child
+
+        with patch("kenya_fhir.adapter.subprocess.Popen", side_effect=start):
+            with self.assertRaises(TimeoutError):
+                adapter.validate({"resourceType": "Patient"})
+            self.assertIsNotNone(children[0].poll())
+            self.assertTrue(adapter.validate({"resourceType": "Patient"}).valid)
+
     def test_round_trip_patient_mapping(self):
         adapter = FHIRAdapter(
             guide="core",

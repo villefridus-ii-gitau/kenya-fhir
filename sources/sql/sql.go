@@ -6,7 +6,6 @@ package sql
 import (
 	"context"
 	stdsql "database/sql"
-	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -120,9 +119,20 @@ func NewFromStdDB(dialect Dialect, schemaName string, db *stdsql.DB) *Connector 
 }
 
 // Open opens a database/sql connection for the given dialect and DSN and verifies
-// connectivity with PingContext. Callers must register the matching SQL driver
+// connectivity with a 15-second deadline. Callers must register the matching SQL driver
 // (for example by blank-importing github.com/mwangigitau/kenya-fhir/sources/sql/drivers).
 func Open(dialect Dialect, dsn, schemaName string) (*Connector, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return OpenContext(ctx, dialect, dsn, schemaName)
+}
+
+// OpenContext opens a database connection and verifies it within ctx. Callers
+// must register the matching driver as for Open.
+func OpenContext(ctx context.Context, dialect Dialect, dsn, schemaName string) (*Connector, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var driverName string
 	switch dialect {
 	case DialectPostgres:
@@ -139,7 +149,7 @@ func Open(dialect Dialect, dsn, schemaName string) (*Connector, error) {
 		return nil, fmt.Errorf("opening %s database (ensure sources/sql/drivers is imported): %w", dialect, err)
 	}
 	conn := NewFromStdDB(dialect, schemaName, db)
-	if err := conn.Connect(context.Background()); err != nil {
+	if err := conn.Connect(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("connecting to %s database: %w", dialect, err)
 	}
@@ -166,6 +176,9 @@ func (c *Connector) requireExec() (QueryExecutor, error) {
 			return nil, fmt.Errorf("sql connector has a nil QueryExecutor; pass one to NewConnector")
 		}
 	}
+	if db, ok := c.exec.(*DBExecutor); ok && db.DB == nil {
+		return nil, fmt.Errorf("sql connector has no database; pass a *sql.DB to NewFromStdDB")
+	}
 	return c.exec, nil
 }
 
@@ -178,10 +191,6 @@ func (c *Connector) Connect(ctx context.Context) error {
 }
 
 var safeIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// errStreamLimitReached is an internal signal to stop a streaming cursor once
-// the caller's LIMIT has been satisfied.
-var errStreamLimitReached = errors.New("stream limit reached")
 
 func validateIdent(id string) error {
 	if !safeIdent.MatchString(id) {
@@ -412,6 +421,8 @@ func (c *Connector) recordsQuery(table string, opts sources.QueryOptions) (strin
 	return sb.String(), args, nil
 }
 
+// StreamRecords uses one cursor with database/sql and applies opts.Limit in SQL.
+// For a custom QueryExecutor, opts.Limit sets the size of each fetched page.
 func (c *Connector) StreamRecords(ctx context.Context, table string, opts sources.QueryOptions) (<-chan map[string]any, <-chan error) {
 	out := make(chan map[string]any)
 	errs := make(chan error, 1)
@@ -429,28 +440,16 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 		}
 		if db, ok := exec.(*DBExecutor); ok {
 			// A single cursor keeps one snapshot and avoids rescanning earlier pages.
-			// The requested limit is enforced here rather than in SQL so the
-			// cursor stops as soon as enough rows have been emitted.
-			limit := opts.Limit
-			opts.Limit = 0
-			emitted := 0
 			query, args, err := c.recordsQuery(table, opts)
 			if err == nil {
 				err = db.readRows(ctx, query, args, func(row map[string]any) error {
-					if limit > 0 && emitted >= limit {
-						return errStreamLimitReached
-					}
 					select {
 					case <-ctx.Done():
 						return ctx.Err()
 					case out <- row:
-						emitted++
 						return nil
 					}
 				})
-			}
-			if err == errStreamLimitReached {
-				err = nil
 			}
 			if err != nil {
 				errs <- err

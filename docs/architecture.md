@@ -136,12 +136,15 @@ Production submission is deliberately gated:
 - `exchange.Client` refuses `StageProduction` unless
   `CertificationAttested == true` **and** `CertificationID` is non-empty
   (`ErrCertificationRequired`).
-- `FHIRAdapter.ExchangeBundle` additionally requires the pinned dependency
-  cache.
+- `FHIRAdapter.ExchangeBundle` and `ExchangeBundleWithOptions` validate the
+  payload before submission and require the pinned dependency cache in
+  production. Use `exchange.Client` directly for payloads your application has
+  already validated.
 - HTTPS is required outside a loopback sandbox. Set `exchange.Config.Transport`
   for a private CA or mutual TLS.
 
-Audit entries contain the destination host, outcome, retry count and a
-resource-type summary — not patient details. `ExchangeResponse.Body`,
-`RawBody`, and verification reports **can** contain clinical data and should be
-protected like any other patient record.
+Audit entries contain the destination host, outcome, attempt count,
+SDK-generated request keys and a resource-type summary. Keep
+`ExchangeResponse.Body`, `RawBody` and verification reports under the same
+access controls as patient records. Use a persisted submission key and the
+original Bundle when your application schedules a replay. [SDK exchange setup](sdks.md#go-stateful-adapter-services)

@@ -27,3 +27,34 @@ func Decode(r io.Reader, dst any) error {
 
 // Unmarshal decodes one JSON value from memory.
 func Unmarshal(data []byte, dst any) error { return Decode(bytes.NewReader(data), dst) }
+
+// ExceedsDepth reports whether valid JSON exceeds the permitted object and
+// array nesting, counting the outermost container as depth one.
+func ExceedsDepth(data []byte, maxDepth int) bool {
+	depth := 0
+	inString, escaped := false, false
+	for _, c := range data {
+		if inString {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+			if depth > maxDepth {
+				return true
+			}
+		case '}', ']':
+			depth--
+		}
+	}
+	return false
+}

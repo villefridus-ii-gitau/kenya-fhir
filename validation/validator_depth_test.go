@@ -4,7 +4,20 @@ import (
 	"testing"
 
 	"github.com/mwangigitau/kenya-fhir/internal/limits"
+	"github.com/mwangigitau/kenya-fhir/profiles"
 )
+
+func TestValidationRejectsExcessiveNesting(t *testing.T) {
+	var nested any = "value"
+	for i := 0; i < limits.MaxJSONDepth; i++ {
+		nested = []any{nested}
+	}
+	v := NewValidatorWithPackageCache(nil, "")
+	res := v.ValidateResource(profiles.GuideCore, "", "", map[string]any{"resourceType": "Bundle", "entry": nested})
+	if res.Valid || res.Issues[len(res.Issues)-1].Code != "NESTING_TOO_DEEP" {
+		t.Fatalf("expected depth error, got %+v", res)
+	}
+}
 
 func TestVisitReferencesDepthLimit(t *testing.T) {
 	root := map[string]any{}

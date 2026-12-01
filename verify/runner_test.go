@@ -3,6 +3,7 @@ package verify_test
 import (
 	"context"
 	"database/sql"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,9 +19,10 @@ import (
 
 func TestVerifyRemoteTransport(t *testing.T) {
 	ctx := context.Background()
+	input := []map[string]any{{"id": "synthetic"}}
 	for _, base := range []string{"http://remote.invalid", "https://user@remote.invalid", "https://remote.invalid/?query=1", "https://remote.invalid/#fragment"} {
 		runner := verify.NewRunner(verify.Options{BaseURL: base})
-		if _, err := runner.RunSuite(ctx, &verify.VerifySuite{}); err == nil {
+		if _, err := runner.RunSuite(ctx, &verify.VerifySuite{Cases: []verify.TestCase{{Path: "/accept", Records: input}}}); err == nil {
 			t.Errorf("accepted invalid remote verification URL %s", base)
 		}
 	}
@@ -40,13 +42,36 @@ func TestVerifyRemoteTransport(t *testing.T) {
 	}))
 	defer server.Close()
 	runner := verify.NewRunner(verify.Options{BaseURL: server.URL, BearerToken: "test-token", HTTPClient: server.Client()})
-	input := []map[string]any{{"id": "synthetic"}}
 	report, err := runner.RunSuite(ctx, &verify.VerifySuite{Cases: []verify.TestCase{
 		{Path: "/accept", Records: input, Expect: verify.Expectation{StatusCode: http.StatusOK}},
 		{Path: "/redirect", Records: input, Expect: verify.Expectation{StatusCode: http.StatusTemporaryRedirect}},
 	}})
 	if err != nil || !report.Passed || report.PassedRecords != 2 {
 		t.Fatalf("TLS verification and redirect policy: report=%+v err=%v", report, err)
+	}
+}
+
+func TestVerifyChecksExactNumbersAndRequiresRoundTripResource(t *testing.T) {
+	suite, err := verify.ParseSuite([]byte(`{"cases":[
+      {"path":"/measure","records":[{}],"expect":{"equals":{"value":9007199254740993}}},
+      {"path":"/measure","records":[{}],"expect":{"equals":{"value":9007199254740992}}},
+      {"path":"/measure","records":[{}],"expect":{"round_trip":true}}
+    ]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := verify.NewRunner(verify.Options{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"value":9007199254740993}`)
+	})})
+	report, err := runner.RunSuite(t.Context(), suite)
+	if err != nil || report.PassedRecords != 1 || report.FailedRecords != 2 {
+		t.Fatalf("expected one passing exact comparison and two failures, got %+v, %v", report, err)
+	}
+	for i, check := range []string{"equals", "round_trip"} {
+		failures := report.Cases[i+1].Records[0].Failures
+		if len(failures) != 1 || failures[0].Check != check {
+			t.Fatalf("expected %s failure, got %+v", check, failures)
+		}
 	}
 }
 

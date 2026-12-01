@@ -204,6 +204,8 @@ func TestServeAuthenticationAndLoopbackHosts(t *testing.T) {
 	}{
 		{"localhost", "127.0.0.1:1234", "", "", 204},
 		{"[::1]:8080", "[::1]:1234", "", "", 204},
+		{"[::1]", "[::1]:1234", "", "", 204},
+		{"example.invalid", "127.0.0.1:1234", "", "", 403},
 		{"example.invalid", "192.0.2.10:1234", "", "", 403},
 		// A hostile proxy or client must not bypass the loopback guard with Host.
 		{"localhost", "192.0.2.10:1234", "", "", 403},

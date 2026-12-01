@@ -24,12 +24,14 @@ Everything works without a database unless you deliberately attach a Mode B
 
 ## Go: one-shot helpers (root package)
 
-With Git credentials for the private repository, run the following inside your
-application's Go module. Use `@<commit>` to select a specific revision.
+Use Go 1.26 or newer and configure Git credentials for the private repository.
+Run the following inside your application's Go module, replacing `COMMIT_SHA`
+with the tested commit or release tag to pin. Go records an untagged commit as a
+pseudo-version. [Go module version queries](https://go.dev/ref/mod#version-queries)
 
 ```bash
 export GOPRIVATE="${GOPRIVATE:+$GOPRIVATE,}github.com/mwangigitau/kenya-fhir"
-go get github.com/mwangigitau/kenya-fhir@main
+go get github.com/mwangigitau/kenya-fhir@COMMIT_SHA
 ```
 
 For an existing local checkout, set a module replacement inside your application.
@@ -157,11 +159,9 @@ func main() {
     }
     log.Printf("produced %s", result.Resource["resourceType"])
 
-    appData, err := adapter.FromFHIR("patient_mapping", result.Resource)
-    if err != nil {
+    if _, err := adapter.FromFHIR("patient_mapping", result.Resource); err != nil {
         log.Fatal(err)
     }
-    log.Printf("round-tripped id=%v", appData["patient_id"])
 }
 ```
 
@@ -180,7 +180,36 @@ client := kenyafhir.NewExchangeClient(kenyafhir.ExchangeConfig{
     BaseURL: "https://hie.example.go.ke/fhir",
     Stage:   kenyafhir.StageSandbox,
 })
+cfg.ExchangeClient = client
 ```
+
+For SQL, use `sql.OpenContext` with a startup deadline, or wrap your existing
+connection pool with `sql.NewFromStdDB`. `database/sql` streaming uses one
+cursor and applies the row limit in SQL. With a custom `QueryExecutor`, the
+stream limit determines the page size. Close a connector when your application
+owns its lifetime and has finished using it.
+
+Use `Adapter.ExchangeBundleWithOptions` to validate and submit a Bundle with
+a key persisted by your application. Store the original Bundle alongside an
+opaque, randomly generated key so a restarted job can replay the same request.
+
+```go
+response, err := adapter.ExchangeBundleWithOptions(ctx, bundle, kenyafhir.SubmissionOptions{
+    IdempotencyKey: operationKey,
+})
+```
+
+Keys can contain up to 128 ASCII letters, digits, dots, dashes or underscores.
+The transport sends the key in `X-Idempotency-Key` and the receiving endpoint
+must enforce deduplication. Set `DisableRetries: true` for endpoints without
+that guarantee. By default the SDK generates a fresh key per call and reuses it
+for transport retries. Audit records include SDK-generated keys, and responses
+can contain clinical data. Use a deadline on `ctx` for the whole submission.
+The client timeout applies to each HTTP attempt.
+
+Automatic backoff is capped at 30 seconds. The client honours `Retry-After`
+on retryable responses and returns the last HTTP status to the caller when the
+requested wait exceeds 30 seconds. [HTTP Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after)
 
 Runnable Go programs:
 [`examples/go/mode_a_transform`](../examples/go/mode_a_transform/main.go),
@@ -249,6 +278,11 @@ finally:
 directory, a mistyped guide or a mistyped mapping name raises an error with a
 suggestion.
 
+The standalone adapter keeps its CLI validator warm across calls. A local
+validation request has a 75-second response timeout by default. Set
+`validation_timeout` in seconds to adjust it. On timeout the adapter raises
+`TimeoutError`, reaps the subprocess and starts a new one on the next call.
+
 ### Remote engine mode
 
 ```python
@@ -262,7 +296,8 @@ remote.close()
 ```
 
 In this mode mapping and validation happen in the Go server; the Python SDK is
-a thin client. Redirects are refused, and requests are capped at 4 MiB.
+a thin client. Redirects are refused. Requests are capped at 4 MiB and responses
+at 8 MiB.
 
 See [`examples/python/quickstart.py`](../examples/python/quickstart.py).
 

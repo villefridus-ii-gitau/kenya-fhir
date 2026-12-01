@@ -17,12 +17,18 @@ selected guide's package. It checks:
 - profile rules: cardinality, fixed values, slices and extensions;
 - FHIRPath invariants (cross-field rules the guide declares);
 - terminology bindings using bundled ValueSets and your approved ConceptMaps;
-- Bundle entry structure, declared entry profiles, and `urn:uuid:` references
-  that must point at another entry in the same Bundle.
+- Bundle entry structure, declared entry profiles and `urn:uuid:` references
+  to other entries in the same Bundle. If no entry declaration selects a
+  profile from the requested guide for that resource type, validation applies
+  the guide's default profile where one exists. For an ambiguous resource type,
+  supply a profile from the guide in the entry's `meta.profile`.
 
 Validation is **local**: no definitions are downloaded at runtime and no patient
 data is transmitted. Each guide has its own context because publishers reuse
 some terminology URLs with different contents.
+
+The validator accepts up to 64 nested JSON objects and arrays. It reports
+`NESTING_TOO_DEEP` when a FHIR resource exceeds this depth.
 
 ### A minimal example
 
@@ -138,6 +144,13 @@ err := adapter.Validator().PrepareGuide(ctx, kenyafhir.GuideCore, "")
 ./bin/kenya-fhir serve --warm-guides core,eclaims --strict
 ```
 
+Check the six guides' publisher examples against the prepared cache when
+upgrading the SDK or its dependencies.
+
+```bash
+python3 scripts/check_fhir_examples.py --cli ./bin/kenya-fhir
+```
+
 ---
 
 ## 4. Strict mode: report or error?
@@ -224,7 +237,7 @@ Changes are labelled `ADDED_MANDATORY`, `CARDINALITY_TIGHTENED`,
 |---|---|
 | `valid: false` with `REQUIRED_FIELD_MISSING` | Add the field to your input record or mapping; check `required: true` rules. |
 | `PROFILE_RESOLUTION_ERROR` mentioning a typo | Use the suggested guide/profile name. Guide aliases such as `fhir.kenyaClaimsIG` are accepted. |
-| `PACKAGE_UNAVAILABLE` | Your `KENYA_FHIR_PACKAGE_CACHE` is incomplete. Re-run the preparation script or unset the variable to use embedded definitions for development. |
+| `PACKAGE_UNAVAILABLE` | Re-run the preparation script for `KENYA_FHIR_PACKAGE_CACHE` and restart the service or recreate the adapter. For development, you can also start with embedded definitions. |
 | Everything is a warning, `valid: true` | Draft or CI-build notices are informational. Check `guide_status` and `build_maturity`. |
 | Ambiguous profile for an EMS Observation | Set `profile` explicitly in the mapping or validation request. |
 | A required binding fails | Register the exact system/code pair with `adapter.Terminology().RegisterValueSet(...)` if you are licensed to use it, or fix the source code. |

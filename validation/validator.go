@@ -15,6 +15,7 @@ import (
 
 	fhir "github.com/gofhir/validator/v2/pkg/validator"
 
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
 	"github.com/mwangigitau/kenya-fhir/internal/limits"
 	"github.com/mwangigitau/kenya-fhir/profiles"
 	"github.com/mwangigitau/kenya-fhir/terminology"
@@ -284,14 +285,18 @@ func (v *Validator) ValidateContext(ctx context.Context, guide profiles.GuideID,
 		res.fail("PACKAGE_UNAVAILABLE", "", "no FHIR package is installed for the selected guide")
 		return res
 	}
-	compiled, err := v.compiled(desc, archive).load()
-	if err != nil {
-		res.fail("PACKAGE_UNAVAILABLE", "", err.Error())
-		return res
-	}
 	raw, err := json.Marshal(resource)
 	if err != nil {
 		res.fail("INVALID_JSON", "", err.Error())
+		return res
+	}
+	if jsonutil.ExceedsDepth(raw, limits.MaxJSONDepth) {
+		res.fail("NESTING_TOO_DEEP", "", "FHIR resource nesting exceeds the supported depth")
+		return res
+	}
+	compiled, err := v.compiled(desc, archive).load()
+	if err != nil {
+		res.fail("PACKAGE_UNAVAILABLE", "", err.Error())
 		return res
 	}
 	out, err := compiled.Validate(ctx, raw, options...)
@@ -339,7 +344,7 @@ func (v *Validator) ValidateContext(ctx context.Context, guide profiles.GuideID,
 		// SDK callers can use typed slices and maps. Walk the same JSON shape
 		// that the native validator evaluated when resolving Bundle references.
 		var bundle map[string]any
-		if err := json.Unmarshal(raw, &bundle); err != nil {
+		if err := jsonutil.Unmarshal(raw, &bundle); err != nil {
 			res.fail("INVALID_JSON", "", err.Error())
 			return res
 		}
@@ -372,15 +377,16 @@ func (v *Validator) checkEntries(ctx context.Context, res *ValidationResult, bun
 			continue
 		}
 		path := fmt.Sprintf("%s.entry[%d].resource", prefix, i)
-		// GoFHIR checks declared entry profiles in their Bundle context. Apply the
-		// guide's default profile as well when an entry omits its declaration.
+		// GoFHIR checks declared entry profiles in their Bundle context. Apply
+		// the guide's default as well unless a declaration selects a profile
+		// from this guide for the entry's resource type.
 		meta, _ := resource["meta"].(map[string]any)
 		rt, _ := resource["resourceType"].(string)
 		if rt == "Bundle" {
 			v.checkEntries(ctx, res, resource, path, applyImplicit, depth+1)
 			continue
 		}
-		if applyImplicit && meta["profile"] == nil && rt != "" {
+		if applyImplicit && rt != "" && !v.declaresGuideProfile(res.Guide, rt, meta["profile"]) {
 			if _, _, p, err := v.profiles.ValidationTarget(res.Guide, res.GuideVersion, rt); err == nil {
 				child := v.ValidateContext(ctx, res.Guide, res.GuideVersion, p.ID, resource)
 				for _, iss := range child.Issues {
@@ -398,6 +404,16 @@ func (v *Validator) checkEntries(ctx context.Context, res *ValidationResult, bun
 			}
 		})
 	}
+}
+
+func (v *Validator) declaresGuideProfile(guide profiles.GuideID, resourceType string, declarations any) bool {
+	list, _ := declarations.([]any)
+	for _, value := range list {
+		if name, ok := value.(string); ok && v.profiles.HasProfileCanonical(guide, resourceType, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // ToOperationOutcome converts a ValidationResult into an HL7 FHIR R4 OperationOutcome resource.

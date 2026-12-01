@@ -10,7 +10,44 @@ import (
 
 	"github.com/mwangigitau/kenya-fhir/engine"
 	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/mwangigitau/kenya-fhir/validation"
 )
+
+func TestValidationUsesConfiguredGuide(t *testing.T) {
+	adapter, err := engine.NewAdapter(engine.Config{Guide: profiles.GuideERx})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		guide string
+		want  profiles.GuideID
+	}{
+		{"", profiles.GuideERx},
+		{",\"guide\":\"core\"", profiles.GuideCore},
+	} {
+		body := `{"resource":{"resourceType":"MedicationRequest"},"profile":"unknown"` + test.guide + `}`
+		w := httptest.NewRecorder()
+		NewServer(adapter).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/validate", strings.NewReader(body)))
+		var report validation.ValidationResult
+		if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil || w.Code != http.StatusOK || report.Guide != test.want {
+			t.Fatalf("want guide %q, got HTTP %d %s (decode error: %v)", test.want, w.Code, w.Body, err)
+		}
+	}
+}
+
+func TestImportPredefinedRoutesIsAtomic(t *testing.T) {
+	srv := NewServer(nil)
+	if err := srv.ImportPredefinedRoutes("core", "unknown"); err == nil || len(srv.ImportedRoutes()) != 0 {
+		t.Fatalf("failed import partially changed routes: %v", err)
+	}
+	if err := srv.ImportPredefinedRoutes("core"); err != nil {
+		t.Fatal(err)
+	}
+	installed := len(srv.ImportedRoutes())
+	if err := srv.ImportPredefinedRoutes("erx", "core"); err == nil || len(srv.ImportedRoutes()) != installed {
+		t.Fatalf("conflicting import partially changed routes: %v", err)
+	}
+}
 
 func TestHTTPServerEndpoints(t *testing.T) {
 	adapter, err := engine.NewAdapter(engine.Config{Guide: profiles.GuideCore, Version: "1.0.0"})

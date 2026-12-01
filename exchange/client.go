@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,16 +54,26 @@ type Config struct {
 	RequestsPerSecond     float64
 	Timeout               time.Duration
 	Transport             http.RoundTripper // Optional transport for private CAs or mutual TLS.
-	AuditCapacity         int               // Number of recent attempts retained. Defaults to 256.
+	AuditCapacity         int               // Number of recent submissions retained. Defaults to 256.
 }
 
-// AuditEntry captures a PHI-redacted audit record for every exchange attempt.
+// SubmissionOptions configures a single logical FHIR submission.
+type SubmissionOptions struct {
+	// IdempotencyKey is an optional opaque key persisted by the caller for
+	// replaying the same payload. An empty key is generated for this call.
+	IdempotencyKey string
+	// DisableRetries makes one HTTP attempt. Use it for endpoints that do not
+	// support deduplication with X-Idempotency-Key.
+	DisableRetries bool
+}
+
+// AuditEntry captures a PHI-redacted audit record for a logical submission.
 type AuditEntry struct {
 	Timestamp      time.Time `json:"timestamp"`
 	Method         string    `json:"method"`
 	Endpoint       string    `json:"endpoint"`
 	Stage          string    `json:"stage"`
-	IdempotencyKey string    `json:"idempotency_key"`
+	IdempotencyKey string    `json:"idempotency_key"` // Populated for SDK-generated keys only.
 	ResourceType   string    `json:"resource_type"`
 	StatusCode     int       `json:"status_code"`
 	Attempts       int       `json:"attempts"`
@@ -83,6 +94,8 @@ type ExchangeResponse struct {
 type Client struct {
 	cfg        Config
 	cfgErr     error // Configuration mistakes are reported on first use (NewClient has no error return).
+	endpoint   string
+	auditHost  string
 	httpClient *http.Client
 	mu         sync.Mutex
 	lastReqAt  time.Time
@@ -111,6 +124,8 @@ func NewClient(cfg Config) *Client {
 	}
 	if cfg.MaxRetries < 0 {
 		setErr(fmt.Errorf("MaxRetries must be nonnegative"))
+	} else if cfg.MaxRetries > 10 {
+		setErr(fmt.Errorf("MaxRetries exceeds 10"))
 	}
 	if cfg.MaxRetries == 0 {
 		cfg.MaxRetries = 3
@@ -137,8 +152,21 @@ func NewClient(cfg Config) *Client {
 		(rate > 0 && float64(time.Second)/rate >= float64(math.MaxInt64)) {
 		setErr(fmt.Errorf("requests per second must be finite, nonnegative, and representable as a rate interval"))
 	}
+	var endpoint, auditHost string
+	base, err := url.Parse(cfg.BaseURL)
+	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || strings.Contains(cfg.BaseURL, "#") {
+		setErr(fmt.Errorf("invalid exchange base URL"))
+	} else {
+		ip, _ := netip.ParseAddr(base.Hostname())
+		local := ip.IsLoopback() || strings.EqualFold(base.Hostname(), "localhost")
+		if base.Scheme != "https" && !(base.Scheme == "http" && local && cfg.Stage == StageSandbox) {
+			setErr(fmt.Errorf("exchange requires HTTPS outside a loopback sandbox"))
+		}
+		endpoint = strings.TrimRight(cfg.BaseURL, "/")
+		auditHost = base.Scheme + "://" + base.Host
+	}
 	return &Client{
-		cfg: cfg, cfgErr: cfgErr, rateSlot: make(chan struct{}, 1),
+		cfg: cfg, cfgErr: cfgErr, endpoint: endpoint, auditHost: auditHost, rateSlot: make(chan struct{}, 1),
 		httpClient: &http.Client{
 			Timeout: cfg.Timeout, Transport: cfg.Transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -161,39 +189,43 @@ func (c *Client) AuditLog() []AuditEntry {
 
 // SubmitBundle posts a FHIR Bundle (e.g. transaction or eClaims submission) to the configured endpoint.
 func (c *Client) SubmitBundle(ctx context.Context, bundle map[string]any) (*ExchangeResponse, error) {
+	return c.SubmitBundleWithOptions(ctx, bundle, SubmissionOptions{})
+}
+
+// SubmitBundleWithOptions posts a Bundle with the supplied replay and retry settings.
+func (c *Client) SubmitBundleWithOptions(ctx context.Context, bundle map[string]any, opts SubmissionOptions) (*ExchangeResponse, error) {
 	if bundle["resourceType"] != "Bundle" {
 		return nil, fmt.Errorf("expected a Bundle")
 	}
-	return c.postFHIR(ctx, "", bundle)
+	return c.postFHIR(ctx, "", bundle, opts)
 }
 
 // SubmitResource posts a single FHIR resource to /{resourceType}.
 func (c *Client) SubmitResource(ctx context.Context, resource map[string]any) (*ExchangeResponse, error) {
+	return c.SubmitResourceWithOptions(ctx, resource, SubmissionOptions{})
+}
+
+// SubmitResourceWithOptions posts a resource with the supplied replay and retry settings.
+func (c *Client) SubmitResourceWithOptions(ctx context.Context, resource map[string]any, opts SubmissionOptions) (*ExchangeResponse, error) {
 	rt, _ := resource["resourceType"].(string)
 	if !resourceTypeName.MatchString(rt) {
 		return nil, fmt.Errorf("invalid FHIR resourceType")
 	}
-	return c.postFHIR(ctx, "/"+rt, resource)
+	return c.postFHIR(ctx, "/"+rt, resource, opts)
 }
 
-func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]any) (*ExchangeResponse, error) {
+func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]any, opts SubmissionOptions) (*ExchangeResponse, error) {
+	if c == nil || c.httpClient == nil {
+		return nil, fmt.Errorf("exchange client is not initialized; use NewClient")
+	}
 	if c.cfg.Stage == StageProduction && (!c.cfg.CertificationAttested || strings.TrimSpace(c.cfg.CertificationID) == "") {
 		return nil, ErrCertificationRequired
 	}
 	if c.cfgErr != nil {
 		return nil, c.cfgErr
 	}
-	base, err := url.Parse(c.cfg.BaseURL)
-	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery {
-		return nil, fmt.Errorf("invalid exchange base URL")
-	}
-	ip, _ := netip.ParseAddr(base.Hostname())
-	local := ip.IsLoopback() || strings.EqualFold(base.Hostname(), "localhost")
-	if base.Scheme != "https" && !(base.Scheme == "http" && local && c.cfg.Stage == StageSandbox) {
-		return nil, fmt.Errorf("exchange requires HTTPS outside a loopback sandbox")
-	}
-	if c.cfg.MaxRetries > 10 {
-		return nil, fmt.Errorf("MaxRetries exceeds 10")
+	if opts.IdempotencyKey != "" && !idempotencyKeyPattern.MatchString(opts.IdempotencyKey) {
+		return nil, fmt.Errorf("idempotency key must contain at most 128 ASCII letters, digits, dots, dashes, or underscores")
 	}
 
 	raw, err := json.Marshal(payload)
@@ -201,12 +233,21 @@ func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]a
 		return nil, err
 	}
 
-	idemKey, err := newIdempotencyKey()
-	if err != nil {
-		return nil, err
+	idemKey := opts.IdempotencyKey
+	var auditKey string
+	if idemKey == "" {
+		idemKey, err = newIdempotencyKey()
+		if err != nil {
+			return nil, err
+		}
+		auditKey = idemKey
 	}
-	endpoint := strings.TrimRight(c.cfg.BaseURL, "/") + path
+	endpoint := c.endpoint + path
 	rt, _ := payload["resourceType"].(string)
+	maxRetries := c.cfg.MaxRetries
+	if opts.DisableRetries {
+		maxRetries = 0
+	}
 
 	var respStatus int
 	var respBody []byte
@@ -214,10 +255,7 @@ func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]a
 	attempts := 0
 
 retryLoop:
-	for attempt := 0; attempt <= c.cfg.MaxRetries; attempt++ {
-		attempts = attempt + 1
-		// Never carry a previous attempt's response into the audit record.
-		respStatus, respBody = 0, nil
+	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if err := c.waitRateLimit(ctx); err != nil {
 			lastErr = err
 			break
@@ -228,6 +266,9 @@ retryLoop:
 			lastErr = err
 			break
 		}
+		// The exchange client owns retries so its policy also applies when
+		// net/http encounters errors on reused connections.
+		req.GetBody = nil
 		req.Header.Set("Content-Type", "application/fhir+json")
 		req.Header.Set("Accept", "application/fhir+json")
 		req.Header.Set("X-Idempotency-Key", idemKey)
@@ -239,6 +280,9 @@ retryLoop:
 			req.Header.Set("Authorization", "Bearer "+c.cfg.BearerToken)
 		}
 
+		var retryAfter string
+		respStatus, respBody = 0, nil
+		attempts++
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			lastErr = err
@@ -261,10 +305,14 @@ retryLoop:
 			if !isRetryableStatus(respStatus) {
 				break
 			}
+			retryAfter = resp.Header.Get("Retry-After")
 		}
 
-		if attempt < c.cfg.MaxRetries {
-			backoff := c.cfg.InitialBackoff * time.Duration(1<<attempt)
+		if attempt < maxRetries {
+			backoff, retry := retryDelay(c.cfg.InitialBackoff, attempt, retryAfter)
+			if !retry {
+				break
+			}
 			select {
 			case <-ctx.Done():
 				lastErr = ctx.Err()
@@ -277,9 +325,9 @@ retryLoop:
 	audit := AuditEntry{
 		Timestamp:      time.Now().UTC(),
 		Method:         http.MethodPost,
-		Endpoint:       base.Scheme + "://" + base.Host,
+		Endpoint:       c.auditHost,
 		Stage:          string(c.cfg.Stage),
-		IdempotencyKey: idemKey,
+		IdempotencyKey: auditKey,
 		ResourceType:   auditResourceType(rt),
 		StatusCode:     respStatus,
 		Attempts:       attempts,
@@ -333,7 +381,10 @@ func RedactPHISummary(payload map[string]any) string {
 	return auditResourceType(rt)
 }
 
-var resourceTypeName = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,63}$`)
+var (
+	resourceTypeName      = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,63}$`)
+	idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+)
 
 func auditResourceType(rt string) string {
 	switch rt {
@@ -374,6 +425,29 @@ func (c *Client) waitRateLimit(ctx context.Context) error {
 func isRetryableStatus(code int) bool {
 	return code == http.StatusTooManyRequests || code == http.StatusBadGateway ||
 		code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
+const maxRetryDelay = 30 * time.Second
+
+func retryDelay(initial time.Duration, attempt int, retryAfter string) (time.Duration, bool) {
+	factor := time.Duration(1 << attempt)
+	backoff := min(initial, maxRetryDelay/factor) * factor
+	var delay time.Duration
+	value := strings.TrimSpace(retryAfter)
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		if seconds > uint64(maxRetryDelay/time.Second) {
+			return 0, false
+		}
+		delay = time.Duration(seconds) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) {
+		return 0, false
+	} else if date, err := http.ParseTime(value); err == nil {
+		delay = time.Until(date)
+	}
+	if delay > maxRetryDelay {
+		return 0, false
+	}
+	return max(backoff, delay), true
 }
 
 // newIdempotencyKey never returns an all-zero fallback: a weak key could

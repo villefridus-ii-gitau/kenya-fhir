@@ -88,10 +88,11 @@ draft status of some guides. See the full walkthrough in
 
 ## Use it from your program
 
-The Go module is `github.com/mwangigitau/kenya-fhir`. Use an authenticated
-checkout or GitHub access for Go dependencies. Python installs from the checkout
-or a wheel, and the TypeScript SDK installs from a compiled npm tarball. See the
-installation commands for each language in the [SDK guides](docs/sdks.md).
+The Go module is `github.com/mwangigitau/kenya-fhir` and requires Go 1.26 or
+newer. Use GitHub credentials for the private repository and pin the revision
+used by your application. Python installs from the checkout or a wheel, and
+the TypeScript SDK installs from a compiled npm tarball. See the installation
+commands for each language in the [SDK guides](docs/sdks.md).
 
 ### Go — one function call (best for scripts and tests)
 
@@ -144,7 +145,9 @@ result, err := adapter.ToFHIR("patient_mapping", record)
 ```
 
 Create the adapter once at startup and reuse it. It caches compiled guides and
-mappings, and it is safe to call from many goroutines at once.
+mappings, and it is safe to call from many goroutines at once. Warm the guides
+you need and enable strict validation where your application must reject invalid
+records. See [production cache setup](docs/schema-validation.md#3-embedded-definitions-vs-the-pinned-cache).
 
 ### Python
 
@@ -252,8 +255,9 @@ npm --prefix sdk/typescript test
 
 The minimum Go version is 1.26. The checkout selects Go 1.27.4 by default.
 CI tests both Go versions, runs the Go suite on Linux, macOS and Windows, and
-builds and tests the Python wheel and npm package. The pinned FHIR dependency
-cache uses roughly 601 MiB and can be shared read-only by several processes.
+tests the installed Python wheel on Linux and Windows and the npm package on
+Node.js 22 and 24. The pinned FHIR dependency cache uses roughly 601 MiB and
+can be shared read-only by several processes.
 
 ```bash
 python3 scripts/prepare_fhir_packages.py .dha-cache/hl7

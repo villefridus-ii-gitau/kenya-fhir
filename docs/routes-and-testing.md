@@ -143,7 +143,10 @@ when a column is missing.
 ```
 
 `--round-trip` also sends the resulting FHIR resource back through the reverse
-route and checks that your source fields survived.
+route and checks that non-empty mapped fields, including nested fields, are
+present in the result. Use `reverse_route_id` for a custom forward path.
+Equality assertions compare the written value, preserving the digits in JSON
+numbers. Use strings for identifiers in portable fixtures.
 
 ### A reusable suite
 

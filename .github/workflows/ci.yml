@@ -34,6 +34,7 @@ jobs:
       - name: Check Go module drift
         run: go mod tidy -diff
       - name: Check migration guard
+        shell: bash
         run: ./scripts/check-migrations.sh --self-test && ./scripts/check-migrations.sh .
       - run: go vet ./...
       - run: go test -p 2 ./...
@@ -45,7 +46,19 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 
   python:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.9'
+          - os: ubuntu-latest
+            python: '3.12'
+          - os: windows-latest
+            python: '3.12'
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,13 +68,14 @@ jobs:
           go-version: '1.27.x'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
-      - run: go build -o bin/kenya-fhir ./cli
+          python-version: ${{ matrix.python }}
       - run: |
-          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP" ./sdk/python
-          wheel=("$RUNNER_TEMP"/kenya_fhir-*.whl)
+          cli="./bin/kenya-fhir$(go env GOEXE)"
+          go build -o "$cli" ./cli
+          python -m pip wheel --no-deps --wheel-dir sdk/python/dist ./sdk/python
+          wheel=(sdk/python/dist/kenya_fhir-*.whl)
           python -m pip install "${wheel[0]}[yaml]"
-          KENYA_FHIR_CLI="$PWD/bin/kenya-fhir" python -m unittest discover -s sdk/python/tests
+          KENYA_FHIR_CLI="$cli" python -m unittest discover -s sdk/python/tests
 
   typescript:
     runs-on: ubuntu-latest

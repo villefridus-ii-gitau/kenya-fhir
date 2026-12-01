@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -258,12 +259,7 @@ func main() {
 			valid := true
 			tbl := *table
 			if tbl == "" && *dataFile != "" {
-				base := strings.TrimSuffix(*dataFile, ".csv")
-				base = strings.TrimSuffix(base, ".json")
-				if idx := strings.LastIndex(base, "/"); idx >= 0 {
-					base = base[idx+1:]
-				}
-				tbl = base
+				tbl = strings.TrimSuffix(filepath.Base(*dataFile), filepath.Ext(*dataFile))
 			}
 			suite = &verify.VerifySuite{
 				Name: "quick:" + *routeID,
@@ -422,22 +418,33 @@ func loopbackHost(host string) bool {
 	return ip.IsLoopback() || strings.EqualFold(host, "localhost")
 }
 
-// requestIsLocal checks the actual TCP peer, never the caller-controlled Host
-// header, so a proxied or spoofed "Host: localhost" cannot bypass the guard.
+// requestIsLocal checks the TCP peer and the requested authority. A local
+// peer alone also matches a browser connection after DNS rebinding.
 func requestIsLocal(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return false
 	}
-	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	return err == nil && ip.IsLoopback()
+	ip, err := netip.ParseAddr(peer)
+	if err != nil || !ip.IsLoopback() {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
+	}
+	return loopbackHost(host)
 }
 
 func serveHandler(next http.Handler, token string, local bool) http.Handler {
 	expected := sha256.Sum256([]byte(token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if local && token == "" && !requestIsLocal(r) {
-			http.Error(w, "loopback listener requires a local peer", http.StatusForbidden)
+			http.Error(w, "loopback listener requires a local peer and Host", http.StatusForbidden)
 			return
 		}
 		if token != "" {

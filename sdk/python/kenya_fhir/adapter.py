@@ -482,6 +482,7 @@ class FHIRAdapter:
         strict: bool = False,
         engine_url: Optional[str] = None,
         api_token: Optional[str] = None,
+        validation_timeout: float = 75.0,
     ) -> None:
         """Initialize a Kenya FHIR adapter.
 
@@ -491,6 +492,8 @@ class FHIRAdapter:
             mappings: Optional directory containing ``.yaml``, ``.yml``, or ``.json`` mapping files.
             strict: Validate inbound and outbound resources before returning mapped data.
             engine_url: Optional base URL of a running ``kenya-fhir serve`` REST server.
+            api_token: Bearer token for an authenticated remote engine.
+            validation_timeout: Seconds to wait for a response from the local validator.
         """
         if not isinstance(guide, str) or guide not in KENYA_GUIDE_METADATA:
             raise ValueError(
@@ -499,12 +502,14 @@ class FHIRAdapter:
             )
         if mappings is not None and not os.path.isdir(mappings):
             raise ValueError(f"Mappings directory does not exist or is not a directory: {mappings!r}")
+        if not 0 < validation_timeout <= threading.TIMEOUT_MAX:
+            raise ValueError("validation_timeout must be a positive, finite timeout")
         self.guide = guide
         self.version = version or KENYA_GUIDE_METADATA[guide]["version"]
         self.strict = strict
         self.engine_url = engine_url.rstrip("/") if engine_url else None
+        parsed = urllib.parse.urlsplit(self.engine_url or "")
         if self.engine_url:
-            parsed = urllib.parse.urlsplit(self.engine_url)
             host = parsed.hostname
             try:
                 local = ipaddress.ip_address(host or "").is_loopback
@@ -514,8 +519,12 @@ class FHIRAdapter:
                 parsed.scheme == "https" or (local and parsed.scheme == "http")
             ):
                 raise ValueError("The engine URL requires HTTPS outside loopback")
-        self._http = urllib.request.build_opener(_NoRedirect())
+        handlers: List[urllib.request.BaseHandler] = [_NoRedirect()]
+        if parsed.scheme == "http":
+            handlers.append(urllib.request.ProxyHandler({}))
+        self._http = urllib.request.build_opener(*handlers)
         self._api_token = api_token
+        self._validation_timeout = validation_timeout
         self._validator = None
         self._cleanup = None
         self._lock = threading.Lock()
@@ -703,34 +712,57 @@ class FHIRAdapter:
             raise ValueError("Validation request exceeds 4 MiB")
         with self._lock:
             if self._validator is None or self._validator.poll() is not None:
-                if self._cleanup:
-                    self._cleanup()
+                self._reset_validator()
                 binary = os.environ.get("KENYA_FHIR_CLI") or "kenya-fhir"
                 try:
                     self._validator = subprocess.Popen([binary, "validate-stream"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 except FileNotFoundError as exc:
                     raise RuntimeError("Install the kenya-fhir CLI or configure engine_url for local profile validation") from exc
                 self._cleanup = weakref.finalize(self, _stop_validator, self._validator)
+
+            process = self._validator
+            expired = threading.Event()
+
+            def expire():
+                expired.set()
+                process.kill()
+
+            timer = threading.Timer(self._validation_timeout, expire)
+            timer.daemon = True
+            timer.start()
             try:
-                self._validator.stdin.write(line)
-                self._validator.stdin.flush()
-                reply = self._validator.stdout.readline((8 << 20) + 1)
-            except OSError as exc:
-                self._cleanup()
-                self._validator = None
-                raise RuntimeError("Local validator process stopped while validating") from exc
-            if not reply.endswith(b"\n") or len(reply) > 8 << 20:
-                self._cleanup()
-                self._validator = None
-                raise RuntimeError("Incomplete or oversized validator response")
-            return json.loads(reply)
+                try:
+                    process.stdin.write(line)
+                    process.stdin.flush()
+                    reply = process.stdout.readline((8 << 20) + 1)
+                finally:
+                    timer.cancel()
+                    timer.join()
+                if expired.is_set() or not reply.endswith(b"\n") or len(reply) > 8 << 20:
+                    raise RuntimeError("Incomplete or oversized validator response")
+                report = json.loads(reply)
+                if not isinstance(report, dict) or not isinstance(report.get("valid"), bool):
+                    raise RuntimeError("Invalid local validator response")
+                return report
+            except BaseException as exc:
+                # An interrupted request can leave a response unread on the pipe.
+                self._reset_validator()
+                if expired.is_set():
+                    raise TimeoutError("Local validator exceeded validation_timeout") from None
+                if isinstance(exc, OSError):
+                    raise RuntimeError("Local validator process stopped while validating") from exc
+                raise
+
+    def _reset_validator(self) -> None:
+        if self._cleanup:
+            self._cleanup()
+        self._cleanup = None
+        self._validator = None
 
     def close(self) -> None:
         """Release the local validator process and its compiled profiles."""
         with self._lock:
-            if self._cleanup:
-                self._cleanup()
-            self._validator = None
+            self._reset_validator()
 
     def _forward_transform(self, val: Any, transform: str, rule: Dict[str, Any]) -> Any:
         cmap_name = rule.get("concept_map")

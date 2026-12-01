@@ -12,12 +12,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mwangigitau/kenya-fhir/engine"
+	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
 	"github.com/mwangigitau/kenya-fhir/internal/suggest"
 	"github.com/mwangigitau/kenya-fhir/routes"
 	"github.com/mwangigitau/kenya-fhir/sources"
@@ -99,6 +101,12 @@ func (r *Runner) RunSuite(ctx context.Context, suite *VerifySuite) (*Verificatio
 	if suite == nil {
 		return nil, fmt.Errorf("verify suite is nil")
 	}
+	if len(suite.Cases) == 0 {
+		return nil, fmt.Errorf("verify suite %q must define at least one test case", suite.Name)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	baseURL := "http://localhost" // Handler requests are dispatched in process.
 	if r.opts.BaseURL == "" {
@@ -148,6 +156,9 @@ func (r *Runner) RunSuite(ctx context.Context, suite *VerifySuite) (*Verificatio
 
 	for _, tc := range suite.Cases {
 		cr := r.runCase(ctx, baseURL, conn, discoveredSchemas, routeMap, tc)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		report.TotalRecords += cr.TotalRecords
 		report.PassedRecords += cr.PassedRecords
 		report.FailedRecords += cr.FailedRecords
@@ -263,11 +274,17 @@ func (r *Runner) runCase(
 			cr.Error = fmt.Sprintf("no records found in table %q matching query", cr.Table)
 			return cr
 		}
+		if tc.Limit > 0 && len(fetched) > tc.Limit {
+			fetched = fetched[:tc.Limit]
+		}
 		records = fetched
 	}
 
 	cr.TotalRecords = len(records)
 	for idx, rec := range records {
+		if ctx.Err() != nil {
+			break
+		}
 		rr := r.executeAndAssert(ctx, baseURL, method, path, idx, rec, matchedRoute, hasRoute, routeMap, tc.Expect)
 		if rr.Passed {
 			cr.PassedRecords++
@@ -499,11 +516,10 @@ func (r *Runner) executeAndAssert(
 	}
 
 	if expect.RoundTrip && rr.Passed {
-		if resObj, ok := respMap["resource"].(map[string]any); ok {
-			if rtFail := r.verifyRoundTrip(ctx, baseURL, rec, resObj, route, hasRoute, routeMap, expect.ReverseRouteID); rtFail != nil {
-				rr.Passed = false
-				rr.Failures = append(rr.Failures, *rtFail)
-			}
+		resObj, _ := respMap["resource"].(map[string]any)
+		if rtFail := r.verifyRoundTrip(ctx, baseURL, rec, resObj, route, hasRoute, routeMap, expect.ReverseRouteID); rtFail != nil {
+			rr.Passed = false
+			rr.Failures = append(rr.Failures, *rtFail)
 		}
 	}
 
@@ -520,6 +536,9 @@ func (r *Runner) verifyRoundTrip(
 	routeMap map[string]routes.RouteSpec,
 	reverseRouteID string,
 ) *AssertionFailure {
+	if resourceType, _ := fhirRes["resourceType"].(string); resourceType == "" {
+		return &AssertionFailure{Check: "round_trip", Message: "round trip requires a FHIR resource in the forward response"}
+	}
 	var status int
 	var resp map[string]any
 	var raw string
@@ -545,7 +564,7 @@ func (r *Runner) verifyRoundTrip(
 			"resource": fhirRes,
 		})
 	} else {
-		return nil
+		return &AssertionFailure{Check: "round_trip", Message: "round trip requires a mapped forward route or reverse_route_id"}
 	}
 
 	if err != nil {
@@ -562,20 +581,20 @@ func (r *Runner) verifyRoundTrip(
 			Message:  fmt.Sprintf("reverse-mapping returned HTTP %d: %s", status, strings.TrimSpace(raw)),
 		}
 	}
-	dataMap, _ := resp["data"].(map[string]any)
-	if len(dataMap) == 0 {
-		dataMap = resp
+	dataMap := resp
+	if value, wrapped := resp["data"]; wrapped {
+		dataMap, _ = value.(map[string]any)
+	}
+	if dataMap == nil {
+		return &AssertionFailure{Check: "round_trip", Message: "reverse mapping must return a JSON object"}
 	}
 	// Verify every non-empty mapped field from orig was recovered in dataMap
 	var missingKeys []string
 	if r.opts.Adapter != nil && route.Mapping != "" {
 		if spec, ok := r.opts.Adapter.Mapper().GetSpec(route.Mapping); ok {
-			for k := range spec.Fields {
-				top := strings.Split(k, ".")[0]
-				if origVal, exists := orig[top]; exists && origVal != nil && strings.TrimSpace(fmt.Sprint(origVal)) != "" {
-					if revVal, hasRev := dataMap[top]; !hasRev || revVal == nil || strings.TrimSpace(fmt.Sprint(revVal)) == "" {
-						missingKeys = append(missingKeys, top)
-					}
+			for field := range spec.Fields {
+				if hasMappedValue(orig, field) && !hasMappedValue(dataMap, field) {
+					missingKeys = append(missingKeys, field)
 				}
 			}
 		}
@@ -588,6 +607,17 @@ func (r *Runner) verifyRoundTrip(
 		}
 	}
 	return nil
+}
+
+func hasMappedValue(record map[string]any, field string) bool {
+	value, ok := record[field]
+	if !ok {
+		value, _ = getJSONPath(record, field)
+	}
+	if text, ok := value.(string); ok {
+		return strings.TrimSpace(text) != ""
+	}
+	return value != nil
 }
 
 func (r *Runner) doJSONRequest(ctx context.Context, method, url string, payload any) (int, map[string]any, string, error) {
@@ -632,7 +662,9 @@ func (r *Runner) doJSONRequest(ctx context.Context, method, url string, payload 
 	}
 	rawStr := string(rawBytes)
 	var parsed map[string]any
-	_ = json.Unmarshal(rawBytes, &parsed)
+	if err := jsonutil.Unmarshal(rawBytes, &parsed); err != nil {
+		parsed = nil
+	}
 	return resp.StatusCode, parsed, rawStr, nil
 }
 
@@ -658,15 +690,7 @@ func openConnectorFromConfig(ctx context.Context, cfg *DatabaseConfig) (sources.
 	if cfg.Dialect == "" || cfg.DSN == "" {
 		return nil, fmt.Errorf("database config requires dialect+dsn or data_file")
 	}
-	conn, err := sqlconn.Open(sqlconn.Dialect(strings.ToLower(cfg.Dialect)), cfg.DSN, cfg.SchemaName)
-	if err != nil {
-		return nil, err
-	}
-	if err := conn.Connect(ctx); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
+	return sqlconn.OpenContext(ctx, sqlconn.Dialect(strings.ToLower(cfg.Dialect)), cfg.DSN, cfg.SchemaName)
 }
 
 func inferRecordID(rec map[string]any) string {
@@ -822,6 +846,8 @@ func getJSONPath(root any, path string) (any, bool) {
 	return cur, true
 }
 
+var templateField = regexp.MustCompile(`\{\{[^{}]+\}\}`)
+
 func expandTemplate(raw any, rec map[string]any) any {
 	s, ok := raw.(string)
 	if !ok {
@@ -833,11 +859,12 @@ func expandTemplate(raw any, rec map[string]any) any {
 			return val
 		}
 	}
-	out := s
-	for k, v := range rec {
-		out = strings.ReplaceAll(out, "{{"+k+"}}", fmt.Sprint(v))
-	}
-	return out
+	return templateField.ReplaceAllStringFunc(s, func(token string) string {
+		if val, exists := rec[strings.TrimSpace(token[2:len(token)-2])]; exists {
+			return fmt.Sprint(val)
+		}
+		return token
+	})
 }
 
 func valuesEqual(a, b any) bool {

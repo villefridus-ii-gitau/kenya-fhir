@@ -66,6 +66,8 @@ type (
 	ExchangeConfig = exchange.Config
 	// ExchangeResponse is the result of an exchange submission.
 	ExchangeResponse = exchange.ExchangeResponse
+	// SubmissionOptions controls idempotency and retries for a submission.
+	SubmissionOptions = exchange.SubmissionOptions
 	// ExchangeClient submits FHIR bundles to HIE/SHA endpoints.
 	ExchangeClient = exchange.Client
 	// Connector is the Mode B source interface.

@@ -93,6 +93,9 @@ func Mount(mux *http.ServeMux, adapter *engine.FHIRAdapter, opts MountOptions) (
 	if adapter == nil {
 		return nil, fmt.Errorf("adapter is required")
 	}
+	if adapter.Validator() == nil {
+		return nil, fmt.Errorf("adapter is not initialized; use NewAdapter")
+	}
 	srv := NewServer(adapter)
 	srv.options = opts
 	if opts.MaxConcurrentRequests < 0 {
@@ -177,13 +180,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
-	if s.Adapter == nil && r.URL.Path != routes.PathHealth && r.URL.Path != routes.PathUI {
-		writeError(w, http.StatusServiceUnavailable, "adapter is not configured")
-		return
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	if s.Adapter.Validator() == nil && r.URL.Path != routes.PathHealth && r.URL.Path != routes.PathUI {
+		writeError(w, http.StatusServiceUnavailable, "adapter is not configured")
+		return
+	}
 	if err := s.crossOrigin.Check(r); err != nil {
 		writeError(w, http.StatusForbidden, "cross-origin request denied")
 		return
@@ -222,6 +225,9 @@ func (s *Server) registerBuiltinRoutes() {
 
 // ImportRoutePack validates and registers all routes in pack on the Server.
 func (s *Server) ImportRoutePack(pack *routes.RoutePack) error {
+	if s == nil || s.byID == nil {
+		return fmt.Errorf("server is not initialized; use NewServer or Mount")
+	}
 	var reg *profiles.Registry
 	if s.Adapter != nil {
 		reg = s.Adapter.Profiles()
@@ -260,9 +266,10 @@ func (s *Server) ImportRoutePack(pack *routes.RoutePack) error {
 	return nil
 }
 
-// ImportPredefinedRoutes imports one or more predefined Kenya DHA guide route packs
-// ("all", "core", "eclaims", "kps", "erx", "ems", "nccp").
+// ImportPredefinedRoutes imports the requested Kenya DHA guide route packs
+// ("all", "core", "eclaims", "kps", "erx", "ems", "nccp") atomically.
 func (s *Server) ImportPredefinedRoutes(names ...string) error {
+	combined := routes.RoutePack{Name: "predefined"}
 	for _, name := range names {
 		clean := strings.TrimSpace(name)
 		if clean == "" || strings.EqualFold(clean, "none") {
@@ -272,11 +279,12 @@ func (s *Server) ImportPredefinedRoutes(names ...string) error {
 		if err != nil {
 			return err
 		}
-		if err := s.ImportRoutePack(pack); err != nil {
-			return err
-		}
+		combined.Routes = append(combined.Routes, pack.Routes...)
 	}
-	return nil
+	if len(combined.Routes) == 0 {
+		return nil
+	}
+	return s.ImportRoutePack(&combined)
 }
 
 // ImportRoutesFile loads a YAML or JSON RoutePack from path and imports it.
@@ -483,11 +491,7 @@ func (s *Server) handleValidate(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	guide := req.Guide
-	if guide == "" {
-		guide = profiles.GuideCore
-	}
-	res := s.Adapter.Validator().ValidateContext(r.Context(), guide, req.Version, req.Profile, req.Resource)
+	res := s.Adapter.ValidateForGuide(r.Context(), req.Guide, req.Version, req.Profile, req.Resource)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -707,11 +711,7 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 		if wrapped, ok := body["resource"].(map[string]any); ok && len(body) <= 3 {
 			resPayload = wrapped
 		}
-		guide := rt.Guide
-		if guide == "" {
-			guide = profiles.GuideCore
-		}
-		valRes := s.Adapter.Validator().ValidateContext(r.Context(), guide, rt.Version, rt.Profile, resPayload)
+		valRes := s.Adapter.ValidateForGuide(r.Context(), rt.Guide, rt.Version, rt.Profile, resPayload)
 		writeJSON(w, http.StatusOK, valRes)
 
 	}
