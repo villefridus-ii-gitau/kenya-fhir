@@ -17,15 +17,15 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/mwangigitau/kenya-fhir/exchange"
-	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
-	"github.com/mwangigitau/kenya-fhir/internal/limits"
-	"github.com/mwangigitau/kenya-fhir/internal/suggest"
-	"github.com/mwangigitau/kenya-fhir/mapping"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/sources"
-	"github.com/mwangigitau/kenya-fhir/terminology"
-	"github.com/mwangigitau/kenya-fhir/validation"
+	"github.com/villefridus-ii-gitau/kenya-fhir/exchange"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
+	"github.com/villefridus-ii-gitau/kenya-fhir/mapping"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
+	"github.com/villefridus-ii-gitau/kenya-fhir/terminology"
+	"github.com/villefridus-ii-gitau/kenya-fhir/validation"
 )
 
 // Config configures a FHIRAdapter instance.

@@ -8,8 +8,8 @@ import (
 
 	"github.com/gofhir/validator/v2/pkg/logger"
 
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/terminology"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/terminology"
 )
 
 func TestValidateKenyaCorePatient(t *testing.T) {

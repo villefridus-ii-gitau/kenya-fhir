@@ -3,9 +3,9 @@ package mapping_test
 import (
 	"fmt"
 
-	"github.com/mwangigitau/kenya-fhir/mapping"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/terminology"
+	"github.com/villefridus-ii-gitau/kenya-fhir/mapping"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/terminology"
 )
 
 func ExampleEngine_ToFHIR() {

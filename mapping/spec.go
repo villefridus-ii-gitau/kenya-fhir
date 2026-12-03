@@ -8,8 +8,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
-	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 )
 
 // TargetRule defines a single target FHIR element mapping for a source field.

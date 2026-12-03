@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
+	_ "github.com/villefridus-ii-gitau/kenya-fhir/sources/sql/drivers"
 )
 
 func buildCLIBinary(t *testing.T) string {

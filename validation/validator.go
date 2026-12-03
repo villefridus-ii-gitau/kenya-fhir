@@ -15,10 +15,10 @@ import (
 
 	fhir "github.com/gofhir/validator/v2/pkg/validator"
 
-	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
-	"github.com/mwangigitau/kenya-fhir/internal/limits"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/terminology"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/terminology"
 )
 
 // Severity mirrors HL7 FHIR R4 IssueSeverity.

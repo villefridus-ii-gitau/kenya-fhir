@@ -3,8 +3,8 @@ package validation
 import (
 	"testing"
 
-	"github.com/mwangigitau/kenya-fhir/internal/limits"
-	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 )
 
 func TestValidationRejectsExcessiveNesting(t *testing.T) {

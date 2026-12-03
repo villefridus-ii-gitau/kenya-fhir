@@ -3,7 +3,7 @@
 //
 // Import it as:
 //
-//	import "github.com/mwangigitau/kenya-fhir"
+//	import "github.com/villefridus-ii-gitau/kenya-fhir"
 //
 // For one-off work you do not need to construct an adapter: pass a mapping to
 // Transform, TransformJSON, FromFHIR or Validate and call the function directly.
@@ -19,17 +19,17 @@ import (
 	"os"
 	"sync"
 
-	"github.com/mwangigitau/kenya-fhir/api"
-	"github.com/mwangigitau/kenya-fhir/engine"
-	"github.com/mwangigitau/kenya-fhir/exchange"
-	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
-	mappingpkg "github.com/mwangigitau/kenya-fhir/mapping"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/routes"
-	sdk "github.com/mwangigitau/kenya-fhir/sdk/go"
-	"github.com/mwangigitau/kenya-fhir/sources"
-	"github.com/mwangigitau/kenya-fhir/validation"
-	"github.com/mwangigitau/kenya-fhir/verify"
+	"github.com/villefridus-ii-gitau/kenya-fhir/api"
+	"github.com/villefridus-ii-gitau/kenya-fhir/engine"
+	"github.com/villefridus-ii-gitau/kenya-fhir/exchange"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	mappingpkg "github.com/villefridus-ii-gitau/kenya-fhir/mapping"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/routes"
+	sdk "github.com/villefridus-ii-gitau/kenya-fhir/sdk/go"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
+	"github.com/villefridus-ii-gitau/kenya-fhir/validation"
+	"github.com/villefridus-ii-gitau/kenya-fhir/verify"
 )
 
 // Core SDK types are re-exported so callers only need this one import.

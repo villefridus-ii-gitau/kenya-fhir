@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/mwangigitau/kenya-fhir/sources"
-	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
+	_ "github.com/villefridus-ii-gitau/kenya-fhir/sources/sql/drivers"
 )
 
 func TestOpenContextRejectsCanceledContext(t *testing.T) {

@@ -27,13 +27,13 @@ import (
 
 	"github.com/gofhir/validator/v2/pkg/logger"
 
-	"github.com/mwangigitau/kenya-fhir/api"
-	"github.com/mwangigitau/kenya-fhir/engine"
-	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/routes"
-	_ "github.com/mwangigitau/kenya-fhir/sources/sql/drivers"
-	"github.com/mwangigitau/kenya-fhir/verify"
+	"github.com/villefridus-ii-gitau/kenya-fhir/api"
+	"github.com/villefridus-ii-gitau/kenya-fhir/engine"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/routes"
+	_ "github.com/villefridus-ii-gitau/kenya-fhir/sources/sql/drivers"
+	"github.com/villefridus-ii-gitau/kenya-fhir/verify"
 )
 
 func main() {

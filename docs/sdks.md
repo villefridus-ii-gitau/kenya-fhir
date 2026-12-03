@@ -24,25 +24,23 @@ Everything works without a database unless you deliberately attach a Mode B
 
 ## Go: one-shot helpers (root package)
 
-Use Go 1.26 or newer and configure Git credentials for the private repository.
-Run the following inside your application's Go module, replacing `COMMIT_SHA`
-with the tested commit or release tag to pin. Go records an untagged commit as a
-pseudo-version. [Go module version queries](https://go.dev/ref/mod#version-queries)
+Use Go 1.26 or newer. Run the following inside your application's Go module,
+replacing `COMMIT_SHA` with the tested commit or release tag. Go records an
+untagged commit as a pseudo-version. [Go module version queries](https://go.dev/ref/mod#version-queries)
 
 ```bash
-export GOPRIVATE="${GOPRIVATE:+$GOPRIVATE,}github.com/mwangigitau/kenya-fhir"
-go get github.com/mwangigitau/kenya-fhir@COMMIT_SHA
+go get github.com/villefridus-ii-gitau/kenya-fhir@COMMIT_SHA
 ```
 
 For an existing local checkout, set a module replacement inside your application.
 
 ```bash
-go mod edit -require=github.com/mwangigitau/kenya-fhir@v0.0.0
-go mod edit -replace=github.com/mwangigitau/kenya-fhir=/path/to/kenya-fhir
+go mod edit -require=github.com/villefridus-ii-gitau/kenya-fhir@v0.0.0
+go mod edit -replace=github.com/villefridus-ii-gitau/kenya-fhir=/path/to/kenya-fhir
 ```
 
-If you used the original `github.com/kenya-fhir/kenya-fhir` path with a local
-replacement, update your imports and `go.mod` to the repository path above.
+When upgrading an existing application, update the imports and `go.mod` to
+the organization module path. Remove any replacement for the previous path.
 
 ```go
 package main
@@ -51,7 +49,7 @@ import (
     "fmt"
     "log"
 
-    kenyafhir "github.com/mwangigitau/kenya-fhir"
+    kenyafhir "github.com/villefridus-ii-gitau/kenya-fhir"
 )
 
 const mapping = `
@@ -133,7 +131,7 @@ package main
 import (
     "log"
 
-    kenyafhir "github.com/mwangigitau/kenya-fhir"
+    kenyafhir "github.com/villefridus-ii-gitau/kenya-fhir"
 )
 
 func main() {
@@ -165,7 +163,7 @@ func main() {
 }
 ```
 
-The `sdk/go` facade (`github.com/mwangigitau/kenya-fhir/sdk/go`) exposes the same
+The `sdk/go` facade (`github.com/villefridus-ii-gitau/kenya-fhir/sdk/go`) exposes the same
 adapter plus `WithSource`, `NewExchangeClient`, `MountRoutes`,
 `PredefinedRoutePack`, `LoadRoutePackFile` and `NewVerifier` for older
 integrations. The root package re-exports these too.

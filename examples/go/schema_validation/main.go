@@ -12,9 +12,9 @@ import (
 	"log"
 	"os"
 
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	kenyafhir "github.com/mwangigitau/kenya-fhir/sdk/go"
-	"github.com/mwangigitau/kenya-fhir/validation"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	kenyafhir "github.com/villefridus-ii-gitau/kenya-fhir/sdk/go"
+	"github.com/villefridus-ii-gitau/kenya-fhir/validation"
 )
 
 func main() {

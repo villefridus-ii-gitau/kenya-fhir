@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
-	"github.com/mwangigitau/kenya-fhir/sources"
-	store "github.com/mwangigitau/kenya-fhir/sources/internal/records"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
+	store "github.com/villefridus-ii-gitau/kenya-fhir/sources/internal/records"
 )
 
 // Connector is a database-agnostic in-memory/JSON/CSV implementation of sources.Connector.

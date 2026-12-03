@@ -3,7 +3,7 @@ package kenyafhir_test
 import (
 	"fmt"
 
-	kenyafhir "github.com/mwangigitau/kenya-fhir"
+	kenyafhir "github.com/villefridus-ii-gitau/kenya-fhir"
 )
 
 func ExampleTransform() {

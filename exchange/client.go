@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mwangigitau/kenya-fhir/internal/suggest"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 )
 
 // EnvironmentStage tracks DHA / SHA onboarding & certification stage.

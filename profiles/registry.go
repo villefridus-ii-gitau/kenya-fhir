@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mwangigitau/kenya-fhir/internal/suggest"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 )
 
 // GuideID identifies one of the six official Kenya DHA FHIR Implementation Guides.

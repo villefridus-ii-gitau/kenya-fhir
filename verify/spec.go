@@ -11,7 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
 )
 
 // DatabaseConfig configures a Mode B database or file source for a VerifySuite.

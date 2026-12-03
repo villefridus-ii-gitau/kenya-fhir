@@ -3,7 +3,7 @@ package profiles_test
 import (
 	"fmt"
 
-	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 )
 
 func ExampleRegistry_ResolveGuide() {

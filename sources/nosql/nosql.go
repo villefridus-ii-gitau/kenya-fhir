@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mwangigitau/kenya-fhir/sources"
-	"github.com/mwangigitau/kenya-fhir/sources/internal/records"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources/internal/records"
 )
 
 // DocumentStore abstracts NoSQL backends (MongoDB, Redis JSON/Hash, CouchDB, etc.).

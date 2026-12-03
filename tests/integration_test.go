@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mwangigitau/kenya-fhir/engine"
-	"github.com/mwangigitau/kenya-fhir/mapping"
-	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/engine"
+	"github.com/villefridus-ii-gitau/kenya-fhir/mapping"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 	"gopkg.in/yaml.v3"
 )
 

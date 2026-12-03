@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"github.com/mwangigitau/kenya-fhir/internal/limits"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
 )
 
 func TestRewriteReferencesDepthLimit(t *testing.T) {

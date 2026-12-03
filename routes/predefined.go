@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/mwangigitau/kenya-fhir/internal/suggest"
-	"github.com/mwangigitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 )
 
 // PredefinedPack returns a ready-to-import RoutePack for a Kenya DHA guide

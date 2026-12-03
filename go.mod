@@ -1,4 +1,4 @@
-module github.com/mwangigitau/kenya-fhir
+module github.com/villefridus-ii-gitau/kenya-fhir
 
 go 1.26.0
 

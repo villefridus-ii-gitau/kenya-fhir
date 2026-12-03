@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	kenyafhir "github.com/mwangigitau/kenya-fhir"
+	kenyafhir "github.com/villefridus-ii-gitau/kenya-fhir"
 )
 
 const patientMapping = `

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mwangigitau/kenya-fhir/engine"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/validation"
+	"github.com/villefridus-ii-gitau/kenya-fhir/engine"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/validation"
 )
 
 func TestValidationUsesConfiguredGuide(t *testing.T) {

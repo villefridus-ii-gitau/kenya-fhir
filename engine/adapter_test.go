@@ -11,10 +11,10 @@ import (
 
 	"github.com/gofhir/validator/v2/pkg/logger"
 
-	"github.com/mwangigitau/kenya-fhir/exchange"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/sources"
-	"github.com/mwangigitau/kenya-fhir/sources/generic"
+	"github.com/villefridus-ii-gitau/kenya-fhir/exchange"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources/generic"
 )
 
 func TestAdapterModeAAndModeBAndBundleComposition(t *testing.T) {

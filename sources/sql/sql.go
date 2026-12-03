@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mwangigitau/kenya-fhir/sources"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
 )
 
 // Dialect specifies SQL placeholder and identifier quoting conventions.
@@ -120,7 +120,7 @@ func NewFromStdDB(dialect Dialect, schemaName string, db *stdsql.DB) *Connector 
 
 // Open opens a database/sql connection for the given dialect and DSN and verifies
 // connectivity with a 15-second deadline. Callers must register the matching SQL driver
-// (for example by blank-importing github.com/mwangigitau/kenya-fhir/sources/sql/drivers).
+// (for example by blank-importing github.com/villefridus-ii-gitau/kenya-fhir/sources/sql/drivers).
 func Open(dialect Dialect, dsn, schemaName string) (*Connector, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

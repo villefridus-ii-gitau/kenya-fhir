@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mwangigitau/kenya-fhir/validation"
+	"github.com/villefridus-ii-gitau/kenya-fhir/validation"
 )
 
 // SchemaWarning alerts the caller when a database table is missing columns referenced by a mapping.

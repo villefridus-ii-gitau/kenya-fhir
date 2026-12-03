@@ -32,12 +32,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mwangigitau/kenya-fhir/engine"
-	"github.com/mwangigitau/kenya-fhir/internal/jsonutil"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/routes"
-	"github.com/mwangigitau/kenya-fhir/ui"
-	"github.com/mwangigitau/kenya-fhir/verify"
+	"github.com/villefridus-ii-gitau/kenya-fhir/engine"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/routes"
+	"github.com/villefridus-ii-gitau/kenya-fhir/ui"
+	"github.com/villefridus-ii-gitau/kenya-fhir/verify"
 )
 
 // MountOptions configures mounting the Kenya FHIR server and predefined routes

@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mwangigitau/kenya-fhir/internal/limits"
-	"github.com/mwangigitau/kenya-fhir/internal/suggest"
-	"github.com/mwangigitau/kenya-fhir/profiles"
-	"github.com/mwangigitau/kenya-fhir/terminology"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
+	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
+	"github.com/villefridus-ii-gitau/kenya-fhir/terminology"
 )
 
 // knownTransforms is the complete set of forward transform names accepted in

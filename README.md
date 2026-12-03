@@ -88,16 +88,15 @@ draft status of some guides. See the full walkthrough in
 
 ## Use it from your program
 
-The Go module is `github.com/mwangigitau/kenya-fhir` and requires Go 1.26 or
-newer. Use GitHub credentials for the private repository and pin the revision
-used by your application. Python installs from the checkout or a wheel, and
-the TypeScript SDK installs from a compiled npm tarball. See the installation
-commands for each language in the [SDK guides](docs/sdks.md).
+The Go module is `github.com/villefridus-ii-gitau/kenya-fhir` and requires Go 1.26 or
+newer. Pin the release tag or commit used by your application. Python installs
+from the checkout or a wheel, and the TypeScript SDK installs from a compiled
+npm tarball. See the installation commands in the [SDK guides](docs/sdks.md).
 
 ### Go — one function call (best for scripts and tests)
 
 ```go
-import kenyafhir "github.com/mwangigitau/kenya-fhir"
+import kenyafhir "github.com/villefridus-ii-gitau/kenya-fhir"
 
 mapping := []byte(`
 name: patient_mapping
