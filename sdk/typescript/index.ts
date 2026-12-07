@@ -10,7 +10,7 @@
 export type KenyaGuideID = 'core' | 'eclaims' | 'kps' | 'erx' | 'ems' | 'nccp';
 
 /** Runtime list of valid guide IDs for callers using plain JavaScript. */
-export const KNOWN_GUIDES: readonly KenyaGuideID[] = ['core', 'eclaims', 'kps', 'erx', 'ems', 'nccp'];
+export const KNOWN_GUIDES: readonly KenyaGuideID[] = Object.freeze(['core', 'eclaims', 'kps', 'erx', 'ems', 'nccp'] as KenyaGuideID[]);
 
 function editDistance(a: string, b: string): number {
   const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -44,10 +44,86 @@ function didYouMean(value: unknown, candidates: readonly string[]): string {
   return ` (did you mean '${best}'?)`;
 }
 
-function assertGuide(guide: unknown): asserts guide is KenyaGuideID {
-  if (typeof guide !== 'string' || !KNOWN_GUIDES.includes(guide as KenyaGuideID)) {
-    throw new Error(`Unknown Kenya DHA guide ${JSON.stringify(guide)}${didYouMean(guide, KNOWN_GUIDES)}`);
+const GUIDE_ALIASES: Record<string, KenyaGuideID> = {
+  'ke.fhir.core': 'core',
+  'kenya-core': 'core',
+  'fhir.kenyacore': 'core',
+  'ke.fhir.eclaims': 'eclaims',
+  'fhir.kenyaclaimsig': 'eclaims',
+  claims: 'eclaims',
+  'ke.fhir.patient-summary': 'kps',
+  'ke.fhir.kps': 'kps',
+  'patient-summary': 'kps',
+  'ke.fhir.eprescription': 'erx',
+  'ke.fhir.erx': 'erx',
+  eprescription: 'erx',
+  'fhir.kenyaemergencyig': 'ems',
+  'ke.fhir.ems': 'ems',
+  'kenya-emergency': 'ems',
+  'ke.fhir.nccp': 'nccp',
+  'kenya-nccp': 'nccp',
+  'nccp-oncology': 'nccp',
+};
+
+/** Canonicalize a guide spelling (casing/whitespace/alias) or throw with a hint. */
+function normalizeGuide(guide: unknown): KenyaGuideID {
+  if (typeof guide !== 'string') {
+    throw new TypeError(`guide must be a string, got ${typeof guide}`);
   }
+  const key = guide.trim().toLowerCase();
+  if ((KNOWN_GUIDES as readonly string[]).includes(key)) return key as KenyaGuideID;
+  const aliased = GUIDE_ALIASES[key];
+  if (aliased) return aliased;
+  throw new Error(
+    `Unknown Kenya DHA guide ${JSON.stringify(guide)}${didYouMean(guide, [...KNOWN_GUIDES, ...Object.keys(GUIDE_ALIASES)])}`,
+  );
+}
+
+function assertGuide(guide: unknown): asserts guide is KenyaGuideID {
+  normalizeGuide(guide);
+}
+
+function assertPlainObject(value: unknown, name: string): asserts value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError(`${name} must be an object`);
+  }
+}
+
+function assertNonEmptyString(value: unknown, name: string): asserts value is string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new TypeError(`${name} must be a non-empty string`);
+  }
+}
+
+/** Reject NaN/Infinity and pathological nesting before JSON.stringify can
+ * silently turn them into null or throw an opaque TypeError. */
+function assertJsonValue(value: unknown, path: string, depth: number): void {
+  if (depth > 100) throw new TypeError(`${path} exceeds maximum nesting depth`);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new TypeError(`non-finite number at ${path}`);
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, i) => assertJsonValue(item, `${path}[${i}]`, depth + 1));
+    return;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      assertJsonValue(item, path ? `${path}.${key}` : key, depth + 1);
+    }
+  }
+}
+
+function assertArrayField(data: unknown, field: string): unknown[] {
+  if (data === null || typeof data !== 'object') {
+    throw new Error('engine returned an invalid response (expected an object)');
+  }
+  const value = (data as Record<string, unknown>)[field];
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new Error(`engine response field '${field}' is not an array`);
+  }
+  return value;
 }
 
 /** Publication and build metadata for a Kenya DHA Implementation Guide. */
@@ -105,7 +181,7 @@ export interface BundleItem {
 }
 
 /** Predefined domain route paths keyed by route ID so callers never mistype URLs. */
-export const PREDEFINED_ROUTES = {
+export const PREDEFINED_ROUTES = Object.freeze({
   'core.patient.to_fhir': '/v1/core/patients',
   'core.patient.from_fhir': '/v1/core/patients/reverse',
   'core.patient.validate': '/v1/core/patients/validate',
@@ -119,7 +195,7 @@ export const PREDEFINED_ROUTES = {
   'ems.incident.validate': '/v1/ems/incidents/validate',
   'nccp.oncology_claim.to_fhir': '/v1/nccp/oncology-claims',
   'nccp.oncology_claim.validate': '/v1/nccp/oncology-claims/validate',
-} as const;
+} as const);
 
 export type PredefinedRouteID = keyof typeof PREDEFINED_ROUTES;
 
@@ -189,8 +265,15 @@ export class KenyaFHIRClient {
     } catch (error) {
       throw new Error('Invalid engine URL', { cause: error });
     }
+    if (apiToken !== undefined && typeof apiToken !== 'string') {
+      throw new TypeError(`apiToken must be a string, got ${typeof apiToken}`);
+    }
+    if (apiToken !== undefined && /[\r\n]/.test(apiToken)) {
+      throw new Error('apiToken must not contain line breaks');
+    }
     const local = ['localhost', '[::1]'].includes(endpoint.hostname) || /^127\.(\d{1,3}\.){2}\d{1,3}$/.test(endpoint.hostname);
-    if (endpoint.username || endpoint.password || endpoint.href.includes('?') || endpoint.href.includes('#') ||
+    const hasUserinfo = endpoint.username !== '' || endpoint.password !== '' || /:\/\/[^/]*@/.test(baseUrl.trim());
+    if (hasUserinfo || endpoint.href.includes('?') || endpoint.href.includes('#') ||
         !(endpoint.protocol === 'https:' || (local && endpoint.protocol === 'http:'))) {
       throw new Error('Use an HTTPS engine URL (HTTP is allowed on loopback) without credentials, a query, or a fragment');
     }
@@ -202,43 +285,61 @@ export class KenyaFHIRClient {
   /** List all six registered Kenya DHA Implementation Guides and their build maturity metadata. */
   async listGuides(): Promise<GuideDescriptor[]> {
     const data = await this.requestJson<{ guides: GuideDescriptor[] }>('/v1/guides', 'GET');
-    return data.guides || [];
+    return assertArrayField(data, 'guides') as GuideDescriptor[];
   }
 
   /** List profiles registered for a specific guide (or all guides when omitted). */
   async listProfiles(guide?: KenyaGuideID): Promise<Record<string, unknown>[]> {
-    if (guide !== undefined) assertGuide(guide);
-    const qs = guide ? `?guide=${encodeURIComponent(guide)}` : '';
+    const normalized = guide === undefined ? undefined : normalizeGuide(guide);
+    const qs = normalized ? `?guide=${encodeURIComponent(normalized)}` : '';
     const data = await this.requestJson<{ profiles: Record<string, unknown>[] }>(`/v1/profiles${qs}`, 'GET');
-    return data.profiles || [];
+    return assertArrayField(data, 'profiles') as Record<string, unknown>[];
   }
 
   /** List all currently registered mapping specifications on the server. */
   async listMappings(): Promise<Record<string, unknown>[]> {
     const data = await this.requestJson<{ mappings: Record<string, unknown>[] }>('/v1/mappings', 'GET');
-    return data.mappings || [];
+    return assertArrayField(data, 'mappings') as Record<string, unknown>[];
   }
 
   /** Register a YAML or JSON mapping specification on the server. */
   async registerMapping(specYamlOrJson: string): Promise<Record<string, unknown>> {
+    assertNonEmptyString(specYamlOrJson, 'specYamlOrJson');
     const data = await this.requestJson<{ mapping: Record<string, unknown> }>('/v1/mappings', 'POST', {
       spec: specYamlOrJson,
     });
+    if (data === null || typeof data !== 'object' || typeof data.mapping !== 'object' || data.mapping === null) {
+      throw new Error('engine response to registerMapping is missing the registered mapping');
+    }
     return data.mapping;
   }
 
   /** Transform an application record into a validated Kenya-profiled FHIR R4 resource. */
   async toFHIR(mapping: string, record: Record<string, unknown>): Promise<TransformResult> {
-    return this.requestJson<TransformResult>('/v1/transform/to-fhir', 'POST', { mapping, record });
+    assertNonEmptyString(mapping, 'mapping');
+    assertPlainObject(record, 'record');
+    const data = await this.requestJson<TransformResult>('/v1/transform/to-fhir', 'POST', { mapping, record });
+    if (data === null || typeof data !== 'object' || typeof data.resource !== 'object' || data.resource === null) {
+      throw new Error('engine response to toFHIR is missing the transformed resource');
+    }
+    return data;
   }
 
   /** Convert an incoming FHIR R4 resource back to the application's schema using a registered mapping. */
   async fromFHIR(mapping: string, resource: Record<string, unknown>, strict = false): Promise<Record<string, unknown>> {
+    assertNonEmptyString(mapping, 'mapping');
+    assertPlainObject(resource, 'resource');
+    if (typeof strict !== 'boolean') {
+      throw new TypeError(`strict must be a boolean, got ${typeof strict}`);
+    }
     const body = await this.requestJson<{ data: Record<string, unknown> }>('/v1/transform/from-fhir', 'POST', {
       mapping,
       resource,
       strict,
     });
+    if (body === null || typeof body !== 'object' || !('data' in body)) {
+      throw new Error('engine response to fromFHIR is missing the reverse-mapped data');
+    }
     return body.data;
   }
 
@@ -248,8 +349,12 @@ export class KenyaFHIRClient {
     resource: Record<string, unknown>,
     profile?: string,
   ): Promise<ValidationResult> {
-    assertGuide(guide);
-    return this.requestJson<ValidationResult>('/v1/validate', 'POST', { guide, resource, profile });
+    const normalizedGuide = normalizeGuide(guide);
+    assertPlainObject(resource, 'resource');
+    if (profile !== undefined && typeof profile !== 'string') {
+      throw new TypeError(`profile must be a string, got ${typeof profile}`);
+    }
+    return this.requestJson<ValidationResult>('/v1/validate', 'POST', { guide: normalizedGuide, resource, profile });
   }
 
   /** Compose and validate a FHIR R4 Bundle from mapping items or pre-built resources. */
@@ -257,8 +362,55 @@ export class KenyaFHIRClient {
     items: BundleItem[],
     options: { type?: string; useUuids?: boolean; fullUrlBase?: string; resolveRefs?: boolean } = {},
   ): Promise<BundleResult> {
+    if (!Array.isArray(items)) {
+      throw new TypeError(`items must be an array, got ${items === null ? 'null' : typeof items}`);
+    }
+    const itemKeys = ['MappingName', 'Mapping', 'Record', 'Resource', 'Method', 'mapping_name', 'mapping', 'record', 'resource', 'method'];
+    items.forEach((item, idx) => {
+      assertPlainObject(item, `items[${idx}]`);
+      for (const key of Object.keys(item)) {
+        if (!itemKeys.includes(key)) {
+          throw new Error(`Unknown bundle item key '${key}' at index ${idx}${didYouMean(key, itemKeys)}`);
+        }
+      }
+      const method = (item as Record<string, unknown>).Method ?? (item as Record<string, unknown>).method;
+      if (method !== undefined && (typeof method !== 'string' || !['POST', 'PUT'].includes(method.toUpperCase()))) {
+        throw new Error(`items[${idx}].Method must be 'POST' or 'PUT', got ${JSON.stringify(method)}`);
+      }
+    });
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('options must be an object');
+    }
+    const knownOptions = ['type', 'useUuids', 'fullUrlBase', 'resolveRefs'];
+    for (const key of Object.keys(options)) {
+      if (!knownOptions.includes(key)) {
+        throw new Error(`Unknown composeBundle option '${key}'${didYouMean(key, knownOptions)}`);
+      }
+    }
+    const validTypes = ['transaction', 'transaction-response', 'batch', 'batch-response', 'document', 'message', 'collection', 'history', 'searchset'];
+    let bundleType = 'transaction';
+    if (options.type !== undefined) {
+      if (typeof options.type !== 'string' || !options.type.trim()) {
+        throw new TypeError('options.type must be a non-empty string');
+      }
+      bundleType = options.type.trim().toLowerCase();
+      if (!validTypes.includes(bundleType)) {
+        throw new Error(`Unknown bundle type ${JSON.stringify(options.type)} (allowed: ${validTypes.join(', ')})${didYouMean(options.type, validTypes)}`);
+      }
+    }
+    for (const [key, value] of [['useUuids', options.useUuids], ['resolveRefs', options.resolveRefs]] as const) {
+      if (value !== undefined && typeof value !== 'boolean') {
+        throw new TypeError(`options.${key} must be a boolean, got ${typeof value}`);
+      }
+    }
+    if (options.fullUrlBase !== undefined && typeof options.fullUrlBase !== 'string') {
+      throw new TypeError(`options.fullUrlBase must be a string, got ${typeof options.fullUrlBase}`);
+    }
+    if (items.length === 0) {
+      throw new Error('composeBundle requires at least one item');
+    }
     return this.requestJson<BundleResult>('/v1/bundle', 'POST', {
-      type: options.type || 'transaction',
+      type: bundleType,
       use_uuids: options.useUuids ?? true,
       full_url_base: options.fullUrlBase,
       resolve_refs: options.resolveRefs ?? true,
@@ -268,6 +420,7 @@ export class KenyaFHIRClient {
 
   /** Export a registered mapping specification as an HL7 FHIR R4 StructureMap resource. */
   async exportStructureMap(mapping: string): Promise<Record<string, unknown>> {
+    assertNonEmptyString(mapping, 'mapping');
     return this.requestJson<Record<string, unknown>>(
       `/v1/structuremap?mapping=${encodeURIComponent(mapping)}`,
       'GET',
@@ -281,18 +434,40 @@ export class KenyaFHIRClient {
 
   /** Import a predefined route pack (`"all"`, `"core"`, etc.) or custom YAML/JSON RoutePack. */
   async importRoutes(packOrSpec: { pack?: string; guides?: string[]; spec?: string }): Promise<RouteSpec[]> {
-    if (!packOrSpec || typeof packOrSpec !== 'object') {
-      throw new Error('importRoutes requires a pack, guides or spec object');
+    assertPlainObject(packOrSpec, 'importRoutes argument');
+    const knownKeys = ['pack', 'guides', 'spec'];
+    for (const key of Object.keys(packOrSpec)) {
+      if (!knownKeys.includes(key)) {
+        throw new Error(`Unknown importRoutes key '${key}'${didYouMean(key, knownKeys)} (allowed: pack, guides, spec)`);
+      }
     }
-    const validPacks: string[] = [...KNOWN_GUIDES, 'all', 'none'];
-    if (packOrSpec.pack !== undefined && !validPacks.includes(packOrSpec.pack)) {
-      throw new Error(
-        `Unknown predefined route pack ${JSON.stringify(packOrSpec.pack)}${didYouMean(packOrSpec.pack, validPacks)}`,
-      );
+    const selectors = [packOrSpec.pack !== undefined, packOrSpec.guides !== undefined, packOrSpec.spec !== undefined].filter(Boolean).length;
+    if (selectors === 0) {
+      throw new Error('importRoutes requires one of pack, guides or spec');
     }
-    for (const guide of packOrSpec.guides || []) assertGuide(guide);
-    const data = await this.requestJson<{ imported: RouteSpec[] }>('/v1/routes/import', 'POST', packOrSpec);
-    return data.imported || [];
+    if (selectors > 1) {
+      throw new Error("importRoutes accepts only one of pack, guides or spec");
+    }
+    const body: { pack?: string; guides?: string[]; spec?: string } = {};
+    if (packOrSpec.guides !== undefined) {
+      if (!Array.isArray(packOrSpec.guides)) {
+        throw new TypeError('importRoutes guides must be an array of guide IDs');
+      }
+      body.guides = packOrSpec.guides.map((guide) => normalizeGuide(guide));
+    }
+    if (packOrSpec.pack !== undefined) {
+      if (typeof packOrSpec.pack !== 'string') {
+        throw new TypeError(`importRoutes pack must be a string, got ${typeof packOrSpec.pack}`);
+      }
+      const cleaned = packOrSpec.pack.trim().toLowerCase();
+      body.pack = cleaned === 'all' || cleaned === 'none' ? cleaned : normalizeGuide(packOrSpec.pack);
+    }
+    if (packOrSpec.spec !== undefined) {
+      assertNonEmptyString(packOrSpec.spec, 'importRoutes spec');
+      body.spec = packOrSpec.spec;
+    }
+    const data = await this.requestJson<{ imported: RouteSpec[] }>('/v1/routes/import', 'POST', body);
+    return assertArrayField(data, 'imported') as RouteSpec[];
   }
 
   /** Invoke a predefined route by its {@link PredefinedRouteID} or path without mistyping URLs. */
@@ -301,26 +476,35 @@ export class KenyaFHIRClient {
     payload: Record<string, unknown>,
   ): Promise<T> {
     if (typeof routeIdOrPath !== 'string' || !routeIdOrPath.trim()) {
-      throw new Error('A route ID or path is required');
+      throw new TypeError('A route ID or path string is required');
+    }
+    assertPlainObject(payload, 'payload');
+    const routeKey = routeIdOrPath.trim();
+    if (routeKey.includes('?')) {
+      throw new Error('callRoute path must not contain a query string');
     }
     let resolved: string;
-    if (Object.hasOwn(PREDEFINED_ROUTES, routeIdOrPath)) {
-      resolved = PREDEFINED_ROUTES[routeIdOrPath as PredefinedRouteID];
-    } else if (routeIdOrPath.startsWith('/')) {
-      resolved = routeIdOrPath;
+    if (Object.hasOwn(PREDEFINED_ROUTES, routeKey)) {
+      resolved = PREDEFINED_ROUTES[routeKey as PredefinedRouteID];
+    } else if (routeKey.startsWith('/')) {
+      resolved = routeKey;
     } else {
-      const hint = didYouMean(routeIdOrPath, Object.keys(PREDEFINED_ROUTES));
+      const hint = didYouMean(routeKey, Object.keys(PREDEFINED_ROUTES));
       if (hint) {
         throw new Error(`Unknown predefined route ${JSON.stringify(routeIdOrPath)}${hint}`);
       }
       // Allow custom non-predefined paths (e.g. "v1/custom/route").
-      resolved = `/${routeIdOrPath}`;
+      resolved = `/${routeKey}`;
     }
     return this.requestJson<T>(resolved, 'POST', payload);
   }
 
   /** Execute an API expectation verification suite against inline records or the server's configured connector. */
   async runVerification(suite: Record<string, unknown>): Promise<VerificationReport> {
+    assertPlainObject(suite, 'suite');
+    if (!Array.isArray(suite.cases) || suite.cases.length === 0) {
+      throw new Error('verification suite must include at least one case');
+    }
     return this.requestJson<VerificationReport>('/v1/verify/run', 'POST', suite);
   }
 
@@ -342,20 +526,38 @@ export class KenyaFHIRClient {
       signal: AbortSignal.timeout(30_000),
     };
     if (body !== undefined) {
-      const bytes = new TextEncoder().encode(JSON.stringify(body));
+      assertJsonValue(body, 'body', 0);
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(body);
+      } catch (error) {
+        throw new TypeError(
+          `request body is not JSON-serializable: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (serialized === undefined) throw new TypeError('request body is not JSON-serializable');
+      const bytes = new TextEncoder().encode(serialized);
       if (bytes.length > 4 << 20) throw new Error("Engine request exceeds 4 MiB");
       init.body = bytes;
     }
-    const res = await fetch(endpoint, init);
-    if (!res.ok) {
-      await res.body?.cancel();
-      throw new Error(`${method} ${path} failed (${res.status})`);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, init);
+    } catch (error) {
+      throw new Error(
+        `${method} ${path} failed: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
     }
     const reader = res.body?.getReader();
-    if (!reader) throw new Error('Empty engine response');
+    if (!reader) {
+      if (!res.ok) throw new Error(`${method} ${path} failed (${res.status})`);
+      throw new Error('Empty engine response');
+    }
     const decoder = new TextDecoder();
     const chunks: string[] = [];
     let size = 0;
+    let text: string;
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -368,9 +570,29 @@ export class KenyaFHIRClient {
         chunks.push(decoder.decode(value, { stream: true }));
       }
       chunks.push(decoder.decode());
-      return JSON.parse(chunks.join('')) as T;
+      text = chunks.join('');
     } finally {
       reader.releaseLock();
+    }
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (parsed !== null && typeof parsed === 'object' && 'error' in parsed) {
+          detail = String((parsed as { error: unknown }).error);
+        }
+      } catch {
+        detail = text.trim();
+      }
+      const suffix = detail ? `: ${detail.slice(0, 500)}` : '';
+      throw new Error(`${method} ${path} failed (${res.status})${suffix}`);
+    }
+    try {
+      return JSON.parse(text) as T;
+    } catch (error) {
+      throw new Error(
+        `engine returned an invalid JSON response for ${method} ${path}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 }

@@ -23,6 +23,43 @@ test('misused TypeScript SDK inputs are rejected with suggestions', async () => 
     () => client.callRoute('core.patient.to_fhirr', {}),
     /did you mean 'core.patient.to_fhir'/,
   );
+
+  // Runtime type validation before anything is sent.
+  await assert.rejects(() => client.toFHIR(123 as never, {}), /mapping must be a non-empty string/);
+  await assert.rejects(() => client.toFHIR('m', undefined as never), /record must be an object/);
+  await assert.rejects(() => client.toFHIR('m', [1, 2] as never), /record must be an object/);
+  await assert.rejects(() => client.toFHIR('m', { x: Number.NaN }), /non-finite number/);
+  await assert.rejects(() => client.fromFHIR('m', {}, 'false' as never), /strict must be a boolean/);
+  await assert.rejects(() => client.validate('core', {}, 123 as never), /profile must be a string/);
+  await assert.rejects(() => client.registerMapping(123 as never), /non-empty string/);
+  await assert.rejects(() => client.exportStructureMap(''), /non-empty string/);
+  await assert.rejects(() => client.callRoute('/v1/core/patients?admin=1', {}), /query string/);
+  await assert.rejects(() => client.callRoute(123 as never, {}), /string is required/);
+  await assert.rejects(() => client.runVerification({ cases: [] }), /at least one case/);
+
+  // composeBundle option/item validation.
+  await assert.rejects(() => client.composeBundle([], { usUuids: false } as never), /did you mean 'useUuids'/);
+  await assert.rejects(() => client.composeBundle([], { type: 'transactoin' }), /Unknown bundle type/);
+  await assert.rejects(() => client.composeBundle(null as never), /items must be an array/);
+  await assert.rejects(() => client.composeBundle([], null as never), /options must be an object/);
+  await assert.rejects(() => client.composeBundle([{ resorce: {} } as never]), /did you mean 'Resource'/);
+
+  // importRoutes shape validation.
+  await assert.rejects(() => client.importRoutes({}), /one of pack, guides or spec/);
+  await assert.rejects(() => client.importRoutes({ pak: 'core' } as never), /Unknown importRoutes key 'pak'/);
+  await assert.rejects(() => client.importRoutes({ pack: 'core', guides: ['nccp'] }), /only one of/);
+  await assert.rejects(() => client.importRoutes({ guides: 'core' as never }), /array/);
+
+  // Constructor credential/token validation.
+  assert.throws(() => new KenyaFHIRClient('https://@127.0.0.1:8080'), /without credentials/);
+  assert.throws(() => new KenyaFHIRClient('http://127.0.0.1:8080', 123 as never), /apiToken must be a string/);
+  assert.throws(() => new KenyaFHIRClient('http://127.0.0.1:8080', 'tok\nX-Injected: 1'), /line breaks/);
+
+  // Exported tables are frozen at runtime.
+  assert.equal(Object.isFrozen(PREDEFINED_ROUTES), true);
+  assert.throws(() => {
+    (PREDEFINED_ROUTES as Record<string, string>)['evil.route'] = '/evil';
+  }, TypeError);
 });
 
 test('KenyaFHIRClient exercises all REST SDK methods and error handling', async () => {
@@ -160,10 +197,10 @@ test('KenyaFHIRClient exercises all REST SDK methods and error handling', async 
     const called = await client.callRoute<{ resource: { resourceType: string } }>('core.patient.to_fhir', { patient_id: 'P10023' });
     assert.equal(called.resource.resourceType, 'Patient');
 
-    const verifyReport = await client.runVerification({ name: 'ts-suite', cases: [] });
+    const verifyReport = await client.runVerification({ name: 'ts-suite', cases: [{ name: 'c', route_id: 'core.patient.to_fhir', records: [{ patient_id: 'P10023' }] }] });
     assert.equal(verifyReport.passed, true);
 
-    await assert.rejects(() => client.exportStructureMap('missing'), /failed \(404\)/);
+    await assert.rejects(() => client.exportStructureMap('missing'), /failed \(404\): not found/);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
