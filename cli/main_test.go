@@ -137,10 +137,24 @@ func TestCLISubcommands(t *testing.T) {
 		t.Fatalf("structuremap failed (code=%d): %s", code, out)
 	}
 
-	// unknown command -> exit 1
+	// unknown command -> usage error (exit 2) with a suggestion
+	out, code = runCLI("validat")
+	if code != 2 || !strings.Contains(out, "did you mean") || !strings.Contains(out, `"validate"`) {
+		t.Fatalf("misspelled subcommand: code=%d out=%s", code, out)
+	}
 	_, code = runCLI("unknown-cmd")
-	if code != 1 {
-		t.Fatalf("expected exit 1 on unknown subcommand, got %d", code)
+	if code != 2 {
+		t.Fatalf("expected exit 2 on unknown subcommand, got %d", code)
+	}
+
+	// misspelled flag -> exit 2 with a suggestion; stray positional rejected
+	out, code = runCLI("validate", "--gide", "core", "--input", "examples/data/valid_patient_fhir.json")
+	if code != 2 || !strings.Contains(out, "did you mean") || !strings.Contains(out, "-guide") {
+		t.Fatalf("misspelled flag: code=%d out=%s", code, out)
+	}
+	out, code = runCLI("validate", "--input", "examples/data/valid_patient_fhir.json", "extra")
+	if code != 2 || !strings.Contains(out, "unexpected argument") {
+		t.Fatalf("positional argument: code=%d out=%s", code, out)
 	}
 
 	// routes

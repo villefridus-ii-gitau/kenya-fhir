@@ -15,6 +15,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -30,30 +31,78 @@ import (
 	"github.com/villefridus-ii-gitau/kenya-fhir/api"
 	"github.com/villefridus-ii-gitau/kenya-fhir/engine"
 	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/strictdecode"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 	"github.com/villefridus-ii-gitau/kenya-fhir/routes"
 	_ "github.com/villefridus-ii-gitau/kenya-fhir/sources/sql/drivers"
 	"github.com/villefridus-ii-gitau/kenya-fhir/verify"
 )
 
+var commandNames = []string{
+	"guides", "profiles", "routes", "audit-package", "to-fhir", "from-fhir",
+	"validate", "validate-stream", "verify", "structuremap", "serve",
+}
+
+// newFlagSet returns a FlagSet whose parse errors are reported by parseFlags
+// (with a "did you mean" hint for misspelled flags) instead of by the flag
+// package's default exit path.
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func parseFlags(fs *flag.FlagSet, args []string) {
+	if err := fs.Parse(args); err != nil {
+		fs.SetOutput(os.Stderr)
+		fmt.Fprintf(os.Stderr, "error: %v%s\n", err, flagHint(fs, err))
+		fs.Usage()
+		os.Exit(2)
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "error: unexpected argument(s) %s for %q; %s takes flags only\n",
+			strings.Join(fs.Args(), " "), fs.Name(), fs.Name())
+		os.Exit(2)
+	}
+}
+
+func flagHint(fs *flag.FlagSet, err error) string {
+	name, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -")
+	if !ok {
+		return ""
+	}
+	var names []string
+	fs.VisitAll(func(f *flag.Flag) { names = append(names, "-"+f.Name) })
+	return suggest.Hint("-"+name, names)
+}
+
 func main() {
 	logger.Default().SetLevel(logger.LevelNone)
 	if len(os.Args) < 2 {
-		printUsage()
+		fmt.Fprint(os.Stderr, usageText)
 		os.Exit(1)
 	}
 
-	cmd := os.Args[1]
+	cmd := strings.ToLower(strings.TrimSpace(os.Args[1]))
+	if cmd == "-h" || cmd == "--help" || cmd == "help" {
+		fmt.Print(usageText)
+		return
+	}
 	switch cmd {
 	case "guides":
+		if len(os.Args) > 2 {
+			fmt.Fprintf(os.Stderr, "error: unexpected argument(s) %s for \"guides\"; guides takes no arguments\n", strings.Join(os.Args[2:], " "))
+			os.Exit(2)
+		}
 		reg := profiles.NewRegistry()
 		out, _ := json.MarshalIndent(reg.ListGuides(), "", "  ")
 		fmt.Println(string(out))
 
 	case "profiles":
-		fs := flag.NewFlagSet("profiles", flag.ExitOnError)
+		fs := newFlagSet("profiles")
 		guide := fs.String("guide", "core", "DHA guide module (core, eclaims, kps, erx, ems, nccp)")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 		reg := profiles.NewRegistry()
 		desc, err := reg.ResolveGuide(*guide)
 		must(err)
@@ -61,10 +110,10 @@ func main() {
 		fmt.Println(string(out))
 
 	case "routes":
-		fs := flag.NewFlagSet("routes", flag.ExitOnError)
+		fs := newFlagSet("routes")
 		packName := fs.String("pack", "all", "Predefined route pack (all, core, eclaims, kps, erx, ems, nccp)")
 		routesFile := fs.String("routes-file", "", "Optional custom YAML/JSON route pack file")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 		if *routesFile != "" {
 			pack, err := routes.LoadRoutePackFile(*routesFile)
 			must(err)
@@ -82,11 +131,11 @@ func main() {
 		fmt.Println(string(out))
 
 	case "audit-package":
-		fs := flag.NewFlagSet("audit-package", flag.ExitOnError)
+		fs := newFlagSet("audit-package")
 		guide := fs.String("guide", "core", "DHA guide module")
 		online := fs.Bool("online", false, "Fetch live package.tgz from fhir.dha.go.ke")
 		cacheDir := fs.String("cache", ".dha-cache", "Local package cache directory")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 		reg := profiles.NewRegistry()
 		if *online {
 			pm := profiles.NewPackageManager(reg, *cacheDir)
@@ -107,14 +156,14 @@ func main() {
 		}
 
 	case "to-fhir":
-		fs := flag.NewFlagSet("to-fhir", flag.ExitOnError)
+		fs := newFlagSet("to-fhir")
 		strict := fs.Bool("strict", false, "Reject resources that fail profile validation")
 		guide := fs.String("guide", "core", "DHA guide module")
 		version := fs.String("version", "", "Guide version")
 		mappingsDir := fs.String("mappings", "./examples/mappings", "Mappings directory")
 		mappingName := fs.String("mapping", "", "Mapping name")
 		inputPath := fs.String("input", "", "Input JSON record file")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 		if *mappingName == "" || *inputPath == "" {
 			must(fmt.Errorf("--mapping and --input are required"))
 		}
@@ -135,13 +184,13 @@ func main() {
 		fmt.Println(string(out))
 
 	case "from-fhir":
-		fs := flag.NewFlagSet("from-fhir", flag.ExitOnError)
+		fs := newFlagSet("from-fhir")
 		strict := fs.Bool("strict", false, "Validate before reverse mapping")
 		guide := fs.String("guide", "core", "DHA guide module")
 		mappingsDir := fs.String("mappings", "./examples/mappings", "Mappings directory")
 		mappingName := fs.String("mapping", "", "Mapping name")
 		inputPath := fs.String("input", "", "Input FHIR JSON file")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 		if *mappingName == "" || *inputPath == "" {
 			must(fmt.Errorf("--mapping and --input are required"))
 		}
@@ -166,11 +215,12 @@ func main() {
 		out := json.NewEncoder(os.Stdout)
 		for scanner.Scan() {
 			var req struct {
-				Guide            profiles.GuideID
-				Version, Profile string
-				Resource         map[string]any
+				Guide    profiles.GuideID `json:"guide"`
+				Version  string           `json:"version"`
+				Profile  string           `json:"profile"`
+				Resource map[string]any   `json:"resource"`
 			}
-			if err := jsonutil.Unmarshal(scanner.Bytes(), &req); err != nil {
+			if err := strictdecode.JSON(scanner.Bytes(), &req); err != nil {
 				must(out.Encode(map[string]any{"error": "invalid JSON validation request"}))
 				continue
 			}
@@ -184,12 +234,12 @@ func main() {
 		}
 		must(scanner.Err())
 	case "validate":
-		fs := flag.NewFlagSet("validate", flag.ExitOnError)
+		fs := newFlagSet("validate")
 		guide := fs.String("guide", "core", "DHA guide module")
 		version := fs.String("version", "", "Guide version")
 		profile := fs.String("profile", "", "Target profile ID or canonical URL")
 		inputPath := fs.String("input", "", "Input FHIR JSON file")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 		if *inputPath == "" {
 			must(fmt.Errorf("--input is required"))
 		}
@@ -210,7 +260,7 @@ func main() {
 		}
 
 	case "verify":
-		fs := flag.NewFlagSet("verify", flag.ExitOnError)
+		fs := newFlagSet("verify")
 		suitePath := fs.String("suite", "", "YAML/JSON verification suite file")
 		mappingsDir := fs.String("mappings", "./examples/mappings", "Mappings directory")
 		routesOpt := fs.String("routes", "all", "Predefined route packs to import (comma-separated or 'all')")
@@ -225,7 +275,7 @@ func main() {
 		limit := fs.Int("limit", 50, "Quick mode: max rows to test")
 		roundTrip := fs.Bool("round-trip", false, "Quick mode: also test reverse mapping round-trip")
 		asJSON := fs.Bool("json", false, "Print verification report as JSON")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 
 		adapter, err := engine.NewAdapter(engine.Config{
 			Guide:       profiles.GuideCore,
@@ -315,10 +365,10 @@ func main() {
 		}
 
 	case "structuremap":
-		fs := flag.NewFlagSet("structuremap", flag.ExitOnError)
+		fs := newFlagSet("structuremap")
 		mappingsDir := fs.String("mappings", "./examples/mappings", "Mappings directory")
 		mappingName := fs.String("mapping", "", "Mapping name")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 		if *mappingName == "" {
 			must(fmt.Errorf("--mapping is required"))
 		}
@@ -330,7 +380,7 @@ func main() {
 		fmt.Println(string(out))
 
 	case "serve":
-		fs := flag.NewFlagSet("serve", flag.ExitOnError)
+		fs := newFlagSet("serve")
 		warm := fs.String("warm-guides", "", "Comma-separated guides to load before listening, or all")
 		strict := fs.Bool("strict", false, "Reject invalid resources on transform routes")
 		cert := fs.String("tls-cert", "", "TLS certificate chain (PEM)")
@@ -341,7 +391,7 @@ func main() {
 		guide := fs.String("guide", "core", "Default DHA guide module")
 		routesOpt := fs.String("routes", "all", "Predefined route packs to import (comma-separated, 'all', or 'none')")
 		routesFile := fs.String("routes-file", "", "Optional custom YAML/JSON route pack file")
-		_ = fs.Parse(os.Args[2:])
+		parseFlags(fs, os.Args[2:])
 		adapter, err := engine.NewAdapter(engine.Config{
 			StrictValidation: *strict,
 			Guide:            profiles.GuideID(*guide),
@@ -408,8 +458,9 @@ func main() {
 		}
 
 	default:
-		printUsage()
-		os.Exit(1)
+		fmt.Fprintf(os.Stderr, "error: unknown command %q%s\n\n", cmd, suggest.Hint(cmd, commandNames))
+		fmt.Fprint(os.Stderr, usageText)
+		os.Exit(2)
 	}
 }
 
@@ -467,8 +518,7 @@ func must(err error) {
 	}
 }
 
-func printUsage() {
-	fmt.Println(`kenya-fhir — Kenya Digital Health Agency (DHA) FHIR R4 Integration CLI
+const usageText = `kenya-fhir — Kenya Digital Health Agency (DHA) FHIR R4 Integration CLI
 
 Usage:
   kenya-fhir guides
@@ -481,5 +531,5 @@ Usage:
   kenya-fhir verify --suite ./examples/verify/hospital_suite.yaml --mappings ./examples/mappings
   kenya-fhir verify --route core.patient.to_fhir --db-dialect sqlite --db-dsn app.db --table patients --round-trip
   kenya-fhir structuremap --mappings ./examples/mappings --mapping patient_mapping
-  kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings --routes all`)
-}
+  kenya-fhir serve --addr 127.0.0.1:8080 --mappings ./examples/mappings --routes all
+`

@@ -27,13 +27,15 @@ import (
 	"net/http"
 	"path"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/villefridus-ii-gitau/kenya-fhir/engine"
-	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/strictdecode"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 	"github.com/villefridus-ii-gitau/kenya-fhir/routes"
 	"github.com/villefridus-ii-gitau/kenya-fhir/ui"
@@ -336,6 +338,9 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	if !allowGET(w, r) {
 		return
 	}
+	if rejectUnknownQuery(w, r, "guide") {
+		return
+	}
 	guideName := strings.TrimSpace(r.URL.Query().Get("guide"))
 	if guideName != "" {
 		if _, err := s.Adapter.Profiles().ResolveGuide(guideName); err != nil {
@@ -540,6 +545,9 @@ func (s *Server) composeBundle(w http.ResponseWriter, r *http.Request, req bundl
 
 func (s *Server) handleStructureMap(w http.ResponseWriter, r *http.Request) {
 	if !allowGET(w, r) {
+		return
+	}
+	if rejectUnknownQuery(w, r, "mapping") {
 		return
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("mapping"))
@@ -754,17 +762,41 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 
 const maxRequestBytes = 4 << 20
 
+// decodeBody decodes a request body strictly: unknown or misspelled fields
+// (and duplicate keys) are rejected with the offending field named, so a
+// body like {"guid":"erx",...} cannot silently fall back to defaults.
 func decodeBody[T any](w http.ResponseWriter, r *http.Request, dst *T) bool {
 	object := dst
-	err := jsonutil.Decode(r.Body, &object)
+	err := strictdecode.Reader(r.Body, &object)
 	if err == nil && object != nil {
 		return true
 	}
 	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	switch {
+	case errors.As(err, &tooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
-	} else {
+	case err != nil && (strings.Contains(err.Error(), "unknown field") || strings.Contains(err.Error(), "duplicate key")):
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
 		writeError(w, http.StatusBadRequest, "expected a single JSON object")
 	}
 	return false
+}
+
+// rejectUnknownQuery reports a 400 when the request carries a query parameter
+// outside the allowed set, with a "did you mean" hint for near misses. A
+// mistyped parameter such as ?guid=core must not be silently ignored.
+func rejectUnknownQuery(w http.ResponseWriter, r *http.Request, allowed ...string) bool {
+	keys := make([]string, 0, len(r.URL.Query()))
+	for key := range r.URL.Query() {
+		if !slices.Contains(allowed, key) {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return false
+	}
+	sort.Strings(keys)
+	writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown query parameter %q%s", keys[0], suggest.Hint(keys[0], allowed)))
+	return true
 }

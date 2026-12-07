@@ -5,6 +5,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -81,6 +82,55 @@ type BundleItem struct {
 	Record      map[string]any
 	Resource    map[string]any
 	Method      string // POST or PUT for transaction/batch
+}
+
+// UnmarshalJSON accepts both the Go field spellings ("MappingName", "Record")
+// and the snake_case spellings used by the HTTP API ("mapping_name",
+// "record"), and rejects every other key with a suggestion. Without this, a
+// snake_case bundle item would silently decode to an empty item.
+func (b *BundleItem) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	known := map[string]string{
+		"mappingname": "MappingName", "mapping_name": "MappingName",
+		"mapping":  "Mapping",
+		"record":   "Record",
+		"resource": "Resource",
+		"method":   "Method",
+	}
+	names := []string{"MappingName", "mapping_name", "Mapping", "Record", "Resource", "Method"}
+	decodeInto := func(msg json.RawMessage, dst any) error {
+		d := json.NewDecoder(bytes.NewReader(msg))
+		d.UseNumber()
+		return d.Decode(dst)
+	}
+	for key, msg := range raw {
+		field, ok := known[strings.ToLower(key)]
+		if !ok {
+			return fmt.Errorf("json: unknown field %q%s", key, suggest.Hint(key, names))
+		}
+		var err error
+		switch field {
+		case "MappingName":
+			err = decodeInto(msg, &b.MappingName)
+		case "Mapping":
+			err = decodeInto(msg, &b.Mapping)
+		case "Record":
+			err = decodeInto(msg, &b.Record)
+		case "Resource":
+			err = decodeInto(msg, &b.Resource)
+		case "Method":
+			err = decodeInto(msg, &b.Method)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+	}
+	return nil
 }
 
 // UpgradeImpact flags a mapping whose target paths or constraints are affected by a new IG profile version.
