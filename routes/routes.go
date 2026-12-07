@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"strings"
 
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
 	"github.com/villefridus-ii-gitau/kenya-fhir/internal/strictdecode"
 	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
@@ -98,7 +98,7 @@ func ParseRoutePack(data []byte) (*RoutePack, error) {
 
 // LoadRoutePackFile loads and parses a YAML or JSON RoutePack from disk.
 func LoadRoutePackFile(path string) (*RoutePack, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := limits.ReadFileBounded(path, limits.MaxConfigFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("reading route pack %q: %w", path, err)
 	}

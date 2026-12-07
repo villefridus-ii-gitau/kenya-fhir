@@ -23,6 +23,7 @@ import (
 	"github.com/villefridus-ii-gitau/kenya-fhir/engine"
 	"github.com/villefridus-ii-gitau/kenya-fhir/exchange"
 	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
 	mappingpkg "github.com/villefridus-ii-gitau/kenya-fhir/mapping"
 	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 	"github.com/villefridus-ii-gitau/kenya-fhir/routes"
@@ -262,7 +263,7 @@ func TransformJSON(mapping, recordJSON []byte, opts ...Option) (*TransformResult
 
 // TransformFile reads a mapping from disk and transforms record with it.
 func TransformFile(mappingPath string, record map[string]any, opts ...Option) (*TransformResult, error) {
-	raw, err := os.ReadFile(mappingPath)
+	raw, err := limits.ReadFileBounded(mappingPath, limits.MaxConfigFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("reading mapping %q: %w", mappingPath, err)
 	}

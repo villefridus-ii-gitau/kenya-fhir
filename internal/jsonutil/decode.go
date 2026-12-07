@@ -5,17 +5,37 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/strictdecode"
 )
 
-// Decode reads one JSON value and preserves the spelling of numbers in interface values.
+// maxPayloadBytes bounds buffered payload decoding (records, FHIR
+// resources). HTTP request bodies are capped tighter at the server layer.
+const maxPayloadBytes = 16 << 20
+
+// Decode reads one JSON value and preserves the spelling of numbers in
+// interface values. Duplicate object keys are rejected: encoding/json would
+// otherwise silently keep the last value, so {"g":"male","g":"female"}
+// could transform with the wrong code and no error.
 func Decode(r io.Reader, dst any) error {
-	d := json.NewDecoder(r)
+	data, err := io.ReadAll(io.LimitReader(r, maxPayloadBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxPayloadBytes {
+		return fmt.Errorf("JSON input exceeds %d bytes", maxPayloadBytes)
+	}
+	if err := strictdecode.CheckDuplicateKeys(data); err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	if err := d.Decode(dst); err != nil {
 		return err
 	}
-	_, err := d.Token()
+	_, err = d.Token()
 	if err == io.EOF {
 		return nil
 	}

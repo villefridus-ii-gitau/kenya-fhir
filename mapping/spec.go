@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
 	"github.com/villefridus-ii-gitau/kenya-fhir/internal/strictdecode"
 	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 )
@@ -149,12 +150,17 @@ func ParseMapping(data []byte) (*MappingSpec, error) {
 }
 
 // LoadMappingsDir loads all .yaml, .yml, and .json mapping files from a directory.
+// Only regular files are read (symlinks, FIFOs and devices are rejected
+// instead of followed or blocking), files are size-bounded, and two files
+// declaring the same mapping name are an error instead of one silently
+// overwriting the other.
 func LoadMappingsDir(dir string) ([]*MappingSpec, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("reading mappings dir %q: %w", dir, err)
 	}
 	var specs []*MappingSpec
+	byName := make(map[string]string)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -163,14 +169,21 @@ func LoadMappingsDir(dir string) ([]*MappingSpec, error) {
 		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if !entry.Type().IsRegular() {
+			return nil, fmt.Errorf("mapping file %q in %q is not a regular file", entry.Name(), dir)
+		}
+		raw, err := limits.ReadFileBounded(filepath.Join(dir, entry.Name()), limits.MaxConfigFileBytes)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", entry.Name(), err)
 		}
 		spec, err := ParseMapping(raw)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", entry.Name(), err)
 		}
+		if prior, dup := byName[spec.Name]; dup {
+			return nil, fmt.Errorf("duplicate mapping name %q in %s and %s", spec.Name, prior, entry.Name())
+		}
+		byName[spec.Name] = entry.Name()
 		specs = append(specs, spec)
 	}
 	return specs, nil

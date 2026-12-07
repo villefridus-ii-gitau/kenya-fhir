@@ -6,9 +6,9 @@ package verify
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/limits"
 	"github.com/villefridus-ii-gitau/kenya-fhir/internal/strictdecode"
 )
 
@@ -77,7 +77,7 @@ func ParseSuite(data []byte) (*VerifySuite, error) {
 
 // LoadSuiteFile reads and parses a YAML or JSON VerifySuite from disk.
 func LoadSuiteFile(path string) (*VerifySuite, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := limits.ReadFileBounded(path, limits.MaxConfigFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("reading verify suite %q: %w", path, err)
 	}

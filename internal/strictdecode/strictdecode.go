@@ -31,9 +31,12 @@ var (
 )
 
 // JSON decodes exactly one JSON value from data into dst, rejecting unknown
-// fields and duplicate object keys.
+// fields and duplicate object keys. When the destination graph contains
+// structs, keys that differ only by case are also duplicates, because
+// encoding/json matches struct fields case-insensitively ("target" and
+// "Target" would otherwise silently overwrite each other).
 func JSON(data []byte, dst any) error {
-	if err := checkDuplicateKeys(data); err != nil {
+	if err := checkDuplicateKeys(data, dst); err != nil {
 		return err
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -94,18 +97,45 @@ func requireEOF(d *json.Decoder) error {
 	return errors.New("expected a single JSON value")
 }
 
+// CheckDuplicateKeys reports whether data is a single JSON value containing
+// a repeated object key. It is exported for decoders (such as the FHIR
+// payload decoder) that reject duplicates without rejecting unknown fields.
+func CheckDuplicateKeys(data []byte) error {
+	return checkDuplicateKeys(data, nil)
+}
+
 // checkDuplicateKeys walks the JSON token stream and rejects any object that
 // repeats a key, which encoding/json would otherwise silently overwrite.
-func checkDuplicateKeys(data []byte) error {
+// When dst's type graph contains a struct, case-variant keys count as
+// duplicates too.
+func checkDuplicateKeys(data []byte, dst any) error {
+	fold := dst != nil && typeHasStruct(reflect.TypeOf(dst))
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	if err := walkValue(d); err != nil {
+	if err := walkValue(d, fold); err != nil {
 		return err
 	}
 	return nil
 }
 
-func walkValue(d *json.Decoder) error {
+func typeHasStruct(t reflect.Type) bool {
+	for t != nil && (t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array) {
+		t = t.Elem()
+	}
+	if t == nil {
+		return false
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		return true
+	case reflect.Map:
+		return typeHasStruct(t.Elem())
+	default:
+		return false
+	}
+}
+
+func walkValue(d *json.Decoder, fold bool) error {
 	tok, err := d.Token()
 	if err != nil {
 		return err
@@ -117,6 +147,7 @@ func walkValue(d *json.Decoder) error {
 	switch delim {
 	case '{':
 		seen := make(map[string]bool)
+		folded := make(map[string]string)
 		for d.More() {
 			keyTok, err := d.Token()
 			if err != nil {
@@ -126,8 +157,14 @@ func walkValue(d *json.Decoder) error {
 			if seen[key] {
 				return fmt.Errorf("duplicate key %q in JSON object", key)
 			}
+			if fold {
+				if prior, ok := folded[strings.ToLower(key)]; ok {
+					return fmt.Errorf("duplicate key %q in JSON object conflicts with %q (keys are matched case-insensitively)", key, prior)
+				}
+				folded[strings.ToLower(key)] = key
+			}
 			seen[key] = true
-			if err := walkValue(d); err != nil {
+			if err := walkValue(d, fold); err != nil {
 				return err
 			}
 		}
@@ -135,7 +172,7 @@ func walkValue(d *json.Decoder) error {
 		return err
 	case '[':
 		for d.More() {
-			if err := walkValue(d); err != nil {
+			if err := walkValue(d, fold); err != nil {
 				return err
 			}
 		}

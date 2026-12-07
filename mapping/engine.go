@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -244,9 +245,17 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 		}
 	}
 
+	if err := validateTargetSlices(spec, prof, resType); err != nil {
+		return nil, err
+	}
+
 	// Apply safe mapping-level defaults in deterministic order
 	for _, path := range slices.Sorted(maps.Keys(spec.Defaults)) {
-		if err := setPathValue(out, path, cloneValue(spec.Defaults[path]), prof, ""); err != nil {
+		cloned, err := cloneValueErr(spec.Defaults[path], 0)
+		if err != nil {
+			return nil, fmt.Errorf("applying default %q: %w", path, err)
+		}
+		if err := setPathValue(out, path, cloned, prof, ""); err != nil {
 			return nil, fmt.Errorf("applying default %q: %w", path, err)
 		}
 	}
@@ -275,7 +284,11 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 			if err != nil {
 				return nil, fmt.Errorf("field %q -> %q: %w", fieldName, rule.Target, err)
 			}
-			if err := setPathValue(out, rule.Target, cloneValue(transformed), prof, rule.System); err != nil {
+			cloned, err := cloneValueErr(transformed, 0)
+			if err != nil {
+				return nil, fmt.Errorf("field %q -> %q: %w", fieldName, rule.Target, err)
+			}
+			if err := setPathValue(out, rule.Target, cloned, prof, rule.System); err != nil {
 				return nil, fmt.Errorf("setting %q: %w", rule.Target, err)
 			}
 		}
@@ -314,11 +327,42 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 	if err != nil {
 		return nil, err
 	}
+	if len(fhirResource) == 0 {
+		return nil, fmt.Errorf("mapping %q: FHIR resource is empty", spec.Name)
+	}
+	// Accept resources built with typed Go slices/maps ([]map[string]any,
+	// []string, ...) by normalizing to JSON-shaped values first; without
+	// this those values were silently dropped.
+	normalized, err := normalizeFHIRValue(fhirResource)
+	if err != nil {
+		return nil, fmt.Errorf("mapping %q: %w", spec.Name, err)
+	}
+	fhirResource = normalized.(map[string]any)
+
+	identity := prof.Identity()
+	resType, _ := fhirResource["resourceType"].(string)
+	if identity.ResourceType != "" {
+		if resType == "" {
+			return nil, fmt.Errorf("mapping %q: FHIR resource must declare resourceType %q", spec.Name, identity.ResourceType)
+		}
+		if !strings.EqualFold(resType, identity.ResourceType) {
+			return nil, fmt.Errorf("mapping %q is for %q but the FHIR resource is %q", spec.Name, identity.ResourceType, resType)
+		}
+		resType = identity.ResourceType
+	}
+	if err := validateTargetSlices(spec, prof, resType); err != nil {
+		return nil, err
+	}
 
 	out := make(map[string]any)
 	mappedRoots := map[string]bool{
 		"resourceType": true,
 		"meta":         true,
+	}
+	for path := range spec.Defaults {
+		if segs, err := parsePath(path); err == nil && len(segs) > 0 {
+			mappedRoots[segs[0].name] = true
+		}
 	}
 
 	for _, fieldName := range slices.Sorted(maps.Keys(spec.Fields)) {
@@ -326,12 +370,23 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 		rules := fm.Rules()
 		var collectedParts []string
 		var gotValue any
+		var firstDefault any
+		required := false
 		isMultiSplit := len(rules) > 1 && allNameSplitRules(rules)
 
 		for _, rule := range rules {
 			segs, err := parsePath(rule.Target)
-			if err == nil && len(segs) > 0 {
+			if err != nil {
+				return nil, fmt.Errorf("mapping %q field %q: %w", spec.Name, fieldName, err)
+			}
+			if len(segs) > 0 {
 				mappedRoots[segs[0].name] = true
+			}
+			if rule.Required {
+				required = true
+			}
+			if firstDefault == nil {
+				firstDefault = rule.Default
 			}
 			raw, found := getPathValue(fhirResource, rule.Target, prof, rule.System)
 			if !found || raw == nil {
@@ -347,10 +402,22 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 			}
 		}
 
+		foundAny := len(collectedParts) > 0 || gotValue != nil
+		if !foundAny && !required && firstDefault != nil {
+			gotValue = firstDefault
+			foundAny = true
+		}
+		if !foundAny && required {
+			return nil, fmt.Errorf("mapping %q field %q: required FHIR value is missing", spec.Name, fieldName)
+		}
 		if isMultiSplit && len(collectedParts) > 0 {
 			setNestedAppField(out, fieldName, strings.Join(collectedParts, " "))
 		} else if gotValue != nil {
-			setNestedAppField(out, fieldName, cloneValue(gotValue))
+			cloned, err := cloneValueErr(gotValue, 0)
+			if err != nil {
+				return nil, fmt.Errorf("mapping %q field %q: %w", spec.Name, fieldName, err)
+			}
+			setNestedAppField(out, fieldName, cloned)
 		}
 	}
 
@@ -358,7 +425,11 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 		unmapped := make(map[string]any)
 		for k, v := range fhirResource {
 			if !mappedRoots[k] {
-				unmapped[k] = cloneValue(v)
+				cloned, err := cloneValueErr(v, 0)
+				if err != nil {
+					return nil, fmt.Errorf("mapping %q: preserving unmapped field %q: %w", spec.Name, k, err)
+				}
+				unmapped[k] = cloned
 			}
 		}
 		if len(unmapped) > 0 {
@@ -367,6 +438,49 @@ func (e *Engine) ReverseTransform(spec *MappingSpec, fhirResource map[string]any
 	}
 
 	return out, nil
+}
+
+// validateTargetSlices rejects named-slice targets whose discriminator
+// cannot be resolved (for example identifier[shaNumer]): those previously
+// produced entries with no system that also could not be read back.
+func validateTargetSlices(spec *MappingSpec, prof profiles.MappingProfile, resType string) error {
+	check := func(path, explicitSystem, where string) error {
+		segs, err := parsePath(path)
+		if err != nil {
+			return fmt.Errorf("mapping %q %s: %w", spec.Name, where, err)
+		}
+		for _, seg := range segs {
+			if seg.sliceName == "" {
+				continue
+			}
+			if _, discVal := resolveSliceDiscriminator(prof, resType, seg.name, seg.sliceName, explicitSystem); discVal == "" {
+				known := ""
+				if seg.name == "identifier" {
+					names := make([]string, 0, len(terminology.KenyaIdentifierSystems))
+					for name := range terminology.KenyaIdentifierSystems {
+						names = append(names, name)
+					}
+					slices.Sort(names)
+					known = fmt.Sprintf(" (known identifier slices: %s)%s", strings.Join(names, ", "), suggest.Hint(seg.sliceName, names))
+				}
+				return fmt.Errorf("mapping %q %s target %q: unknown slice %q on %s.%s%s", spec.Name, where, path, seg.sliceName, resType, seg.name, known)
+			}
+		}
+		return nil
+	}
+	for path := range spec.Defaults {
+		if err := check(path, "", "default"); err != nil {
+			return err
+		}
+	}
+	for fieldName, fm := range spec.Fields {
+		for _, rule := range fm.Rules() {
+			if err := check(rule.Target, rule.System, fmt.Sprintf("field %q", fieldName)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func allNameSplitRules(rules []TargetRule) bool {
@@ -877,40 +991,145 @@ func cloneSpec(s *MappingSpec) *MappingSpec {
 	return &c
 }
 
-// cloneValue returns an independent copy of a decoded JSON value. Deeply
-// nested input is cut off at limits.MaxJSONDepth so a hostile mapping cannot
-// exhaust the stack; such values are kept as-is (mappings are parsed from
-// trusted configuration, not from FHIR request payloads).
-func cloneValue(v any) any { return cloneValueDepth(v, 0) }
+// cloneValue returns an independent copy of a decoded JSON value. Values
+// nested deeper than limits.MaxJSONDepth (including cyclic values, which
+// only terminate at the depth limit) clone to nil: the shared reference must
+// never escape, or later mutation would leak into the caller's input and into
+// other transform results. Transform paths use cloneValueErr to fail loudly
+// instead.
+func cloneValue(v any) any {
+	c, err := cloneValueErr(v, 0)
+	if err != nil {
+		return nil
+	}
+	return c
+}
 
-func cloneValueDepth(v any, depth int) any {
+func cloneValueErr(v any, depth int) (any, error) {
 	if depth > limits.MaxJSONDepth {
-		return v
+		return nil, fmt.Errorf("value exceeds maximum nesting depth %d", limits.MaxJSONDepth)
 	}
 	switch x := v.(type) {
 	case map[string]any:
 		m := make(map[string]any, len(x))
 		for k, value := range x {
-			m[k] = cloneValueDepth(value, depth+1)
+			cloned, err := cloneValueErr(value, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			m[k] = cloned
 		}
-		return m
+		return m, nil
 	case []any:
 		a := make([]any, len(x))
 		for i, value := range x {
-			a[i] = cloneValueDepth(value, depth+1)
+			cloned, err := cloneValueErr(value, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			a[i] = cloned
 		}
-		return a
+		return a, nil
 	case []string:
-		return slices.Clone(x)
+		return slices.Clone(x), nil
 	case map[string]string:
-		return maps.Clone(x)
+		return maps.Clone(x), nil
 	case []map[string]any:
 		a := make([]map[string]any, len(x))
 		for i, m := range x {
-			a[i] = cloneValueDepth(m, depth+1).(map[string]any)
+			cloned, err := cloneValueErr(m, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			a[i], _ = cloned.(map[string]any)
 		}
-		return a
+		return a, nil
 	default:
-		return v
+		return v, nil
+	}
+}
+
+// normalizeFHIRValue converts Go-typed containers ([]map[string]any,
+// []string, map[string]string, other slices/maps) into the JSON-shaped
+// []any / map[string]any forms the path walker understands, deep-copying as
+// it goes. Without this a naturally constructed Go resource lost most of its
+// fields on reverse mapping without any error.
+func normalizeFHIRValue(v any) (any, error) { return normalizeFHIRDepth(v, 0) }
+
+func normalizeFHIRDepth(v any, depth int) (any, error) {
+	if depth > limits.MaxJSONDepth {
+		return nil, fmt.Errorf("FHIR value exceeds maximum nesting depth %d", limits.MaxJSONDepth)
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, value := range x {
+			normalized, err := normalizeFHIRDepth(value, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			m[k] = normalized
+		}
+		return m, nil
+	case map[string]string:
+		m := make(map[string]any, len(x))
+		for k, value := range x {
+			m[k] = value
+		}
+		return m, nil
+	case []any:
+		a := make([]any, len(x))
+		for i, value := range x {
+			normalized, err := normalizeFHIRDepth(value, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			a[i] = normalized
+		}
+		return a, nil
+	case []string:
+		a := make([]any, len(x))
+		for i, value := range x {
+			a[i] = value
+		}
+		return a, nil
+	case []map[string]any:
+		a := make([]any, len(x))
+		for i, item := range x {
+			normalized, err := normalizeFHIRDepth(item, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			a[i] = normalized
+		}
+		return a, nil
+	default:
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Slice, reflect.Array:
+			a := make([]any, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				normalized, err := normalizeFHIRDepth(rv.Index(i).Interface(), depth+1)
+				if err != nil {
+					return nil, err
+				}
+				a[i] = normalized
+			}
+			return a, nil
+		case reflect.Map:
+			if rv.Type().Key().Kind() == reflect.String {
+				m := make(map[string]any, rv.Len())
+				iter := rv.MapRange()
+				for iter.Next() {
+					normalized, err := normalizeFHIRDepth(iter.Value().Interface(), depth+1)
+					if err != nil {
+						return nil, err
+					}
+					m[iter.Key().String()] = normalized
+				}
+				return m, nil
+			}
+		}
+		return v, nil
 	}
 }
