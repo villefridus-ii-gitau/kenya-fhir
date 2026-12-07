@@ -302,6 +302,9 @@ func (s *Server) ImportRoutesFile(path string) error {
 
 // ImportedRoutes returns a copy of all imported predefined or custom domain routes.
 func (s *Server) ImportedRoutes() []routes.RouteSpec {
+	if s == nil {
+		return nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]routes.RouteSpec, len(s.imported))

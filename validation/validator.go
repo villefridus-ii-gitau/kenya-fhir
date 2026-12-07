@@ -153,6 +153,12 @@ func (v *Validator) ensureRegistry() {
 
 // PrepareGuide loads a guide before the application begins accepting requests.
 func (v *Validator) PrepareGuide(ctx context.Context, guide profiles.GuideID, version string) error {
+	if v == nil {
+		return fmt.Errorf("validator is not initialized; use NewValidator")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -187,6 +193,14 @@ func (v *Validator) ValidateBundle(guide profiles.GuideID, version string, bundl
 
 // ValidateContext honours caller cancellation and never downloads definitions or sends resource data.
 func (v *Validator) ValidateContext(ctx context.Context, guide profiles.GuideID, version, hint string, resource map[string]any) ValidationResult {
+	if v == nil {
+		res := ValidationResult{Guide: guide, DependencyMode: "embedded-r4", Issues: []Issue{}}
+		res.fail("VALIDATION_FAILED", "", "validator is not initialized; use NewValidator")
+		return res
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	v.ensureRegistry()
 	res := ValidationResult{Guide: guide, Valid: true, DependencyMode: "embedded-r4", Issues: []Issue{}}
 	if v.packageCache != "" {

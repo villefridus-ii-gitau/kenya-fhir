@@ -30,8 +30,13 @@ func NewConnector() *Connector {
 	}
 }
 
+var errNilConnector = fmt.Errorf("generic connector is not initialized; use NewConnector")
+
 // LoadJSON loads an array of JSON objects into the named collection.
 func (c *Connector) LoadJSON(collection string, data []byte) error {
+	if c == nil {
+		return errNilConnector
+	}
 	var records []map[string]any
 	if err := jsonutil.Unmarshal(data, &records); err != nil {
 		// Try single object fallback
@@ -57,6 +62,9 @@ func (c *Connector) ensureCollections() {
 
 // LoadCSV reads CSV rows using the header line as field names into the named collection.
 func (c *Connector) LoadCSV(collection string, r io.Reader) error {
+	if c == nil {
+		return errNilConnector
+	}
 	cr := csv.NewReader(r)
 	headers, err := cr.Read()
 	if err != nil {
@@ -88,6 +96,9 @@ func (c *Connector) LoadCSV(collection string, r io.Reader) error {
 
 // AddRecords appends plain map records to a collection.
 func (c *Connector) AddRecords(collection string, records ...map[string]any) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ensureCollections()
@@ -96,11 +107,19 @@ func (c *Connector) AddRecords(collection string, records ...map[string]any) {
 	}
 }
 
-func (c *Connector) Name() string { return "generic" }
+func (c *Connector) Name() string {
+	if c == nil {
+		return "generic:<nil>"
+	}
+	return "generic"
+}
 
 func (c *Connector) Connect(context.Context) error { return nil }
 
 func (c *Connector) DiscoverSchema(context.Context) ([]sources.TableSchema, error) {
+	if c == nil {
+		return nil, errNilConnector
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	out := make([]sources.TableSchema, 0, len(c.collections))
@@ -122,6 +141,9 @@ func (c *Connector) DiscoverSchema(context.Context) ([]sources.TableSchema, erro
 }
 
 func (c *Connector) FetchRecords(ctx context.Context, collection string, opts sources.QueryOptions) ([]map[string]any, error) {
+	if c == nil {
+		return nil, errNilConnector
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	recs, ok := c.collections[collection]
@@ -156,6 +178,9 @@ func (c *Connector) StreamRecords(ctx context.Context, collection string, opts s
 }
 
 func (c *Connector) TrackChanges(_ context.Context, collection, since string) ([]sources.ChangeEvent, error) {
+	if c == nil {
+		return nil, errNilConnector
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	recs, ok := c.collections[collection]

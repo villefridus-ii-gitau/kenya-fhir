@@ -29,6 +29,9 @@ var lockedDependencies = sync.OnceValue(func() map[string]dependency {
 // CheckDependencies confirms that the package cache was prepared for this guide.
 // The cache is an operator-owned, read-only input at validation time.
 func CheckDependencies(cache string, guide *GuideDescriptor) error {
+	if guide == nil {
+		return fmt.Errorf("guide descriptor is nil; pass a descriptor from ResolveGuide")
+	}
 	pending := []string{"hl7.fhir.r4.core#4.0.1"}
 	for name, version := range guide.Dependencies {
 		pending = append(pending, name+"#"+version)

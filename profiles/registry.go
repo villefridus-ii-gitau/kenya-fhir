@@ -195,7 +195,7 @@ func emptyRegistry() *Registry {
 
 // RegisterGuide adds or updates a GuideDescriptor and indexes its package name and aliases.
 func (r *Registry) RegisterGuide(g *GuideDescriptor) {
-	if g == nil {
+	if r == nil || g == nil {
 		return // Ignore a nil descriptor instead of panicking on g.ID.
 	}
 	r.mu.Lock()
@@ -251,7 +251,7 @@ func (r *Registry) registerGuide(g *GuideDescriptor) {
 
 // RegisterProfile adds or replaces a ProfileDefinition in the registry.
 func (r *Registry) RegisterProfile(p *ProfileDefinition) {
-	if p == nil {
+	if r == nil || p == nil {
 		return // Ignore a nil profile instead of panicking on p.Guide.
 	}
 	r.mu.Lock()
@@ -274,6 +274,9 @@ func (r *Registry) registerProfile(p *ProfileDefinition) {
 
 // RecordIssues stores upstream audit findings for a guide.
 func (r *Registry) RecordIssues(guide GuideID, issues []UpstreamIssue) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ensureMaps()
@@ -282,6 +285,9 @@ func (r *Registry) RecordIssues(guide GuideID, issues []UpstreamIssue) {
 
 // IssuesForGuide returns recorded upstream audit findings for the specified guide.
 func (r *Registry) IssuesForGuide(guide GuideID) []UpstreamIssue {
+	if r == nil {
+		return nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	list := r.issues[guide]
@@ -292,6 +298,9 @@ func (r *Registry) IssuesForGuide(guide GuideID) []UpstreamIssue {
 
 // ResolveGuide resolves a guide identifier, package name, or alias (e.g. "fhir.kenyaClaimsIG" -> "eclaims").
 func (r *Registry) ResolveGuide(nameOrAlias string) (*GuideDescriptor, error) {
+	if r == nil {
+		return nil, fmt.Errorf("profile registry is not initialized; use NewRegistry")
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	g, err := r.resolveGuide(nameOrAlias)
@@ -328,6 +337,9 @@ func (r *Registry) guideHint(name string) string {
 
 // ListGuides returns all registered DHA Implementation Guides in canonical module order.
 func (r *Registry) ListGuides() []*GuideDescriptor {
+	if r == nil {
+		return nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	order := []GuideID{GuideCore, GuideEClaims, GuideKPS, GuideERx, GuideEMS, GuideNCCP}
@@ -349,6 +361,9 @@ func (r *Registry) ListGuides() []*GuideDescriptor {
 
 // ListProfiles returns all profiles belonging to the specified guide (or all guides if guide == "").
 func (r *Registry) ListProfiles(guide GuideID) []*ProfileDefinition {
+	if r == nil {
+		return nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*ProfileDefinition
@@ -370,6 +385,9 @@ func (r *Registry) ListProfiles(guide GuideID) []*ProfileDefinition {
 
 // ResolveProfile resolves a profile by ID, canonical URL, or FHIR resourceType within a guide and optional version.
 func (r *Registry) ResolveProfile(guide GuideID, version string, profileOrResource string) (*ProfileDefinition, *GuideDescriptor, error) {
+	if r == nil {
+		return nil, nil, fmt.Errorf("profile registry is not initialized; use NewRegistry")
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	g, err := r.resolveGuide(string(guide))
@@ -391,6 +409,9 @@ type MappingProfile struct {
 
 // ResolveMappingProfile resolves a mapping's profile without copying its element tree.
 func (r *Registry) ResolveMappingProfile(guide GuideID, version, hint string) (MappingProfile, error) {
+	if r == nil {
+		return MappingProfile{}, fmt.Errorf("profile registry is not initialized; use NewRegistry")
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	g, err := r.resolveGuide(string(guide))
@@ -440,6 +461,9 @@ type ProfileIdentity struct{ ID, CanonicalURL, Version, ResourceType string }
 // ValidationTarget selects metadata, archive and profile from the same installed revision.
 // An empty hint selects the guide and archive for base Bundle validation.
 func (r *Registry) ValidationTarget(guide GuideID, version, hint string) (*GuideDescriptor, *Archive, ProfileIdentity, error) {
+	if r == nil {
+		return nil, nil, ProfileIdentity{}, fmt.Errorf("profile registry is not initialized; use NewRegistry")
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var profile ProfileIdentity
@@ -465,6 +489,9 @@ func (r *Registry) ValidationTarget(guide GuideID, version, hint string) (*Guide
 // resource profile of this type in the selected guide. Versioned canonicals
 // must match the installed profile version.
 func (r *Registry) HasProfileCanonical(guide GuideID, resourceType, canonical string) bool {
+	if r == nil {
+		return false
+	}
 	url, version, versioned := strings.Cut(canonical, "|")
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -547,13 +574,21 @@ type Archive struct {
 }
 
 // Embedded reports whether the archive was shipped with the SDK.
-func (a *Archive) Embedded() bool { return a.embedded }
+func (a *Archive) Embedded() bool { return a != nil && a.embedded }
 
 // Bytes returns a copy suitable for loading into a FHIR validator.
-func (a *Archive) Bytes() []byte { return slices.Clone(a.data) }
+func (a *Archive) Bytes() []byte {
+	if a == nil {
+		return nil
+	}
+	return slices.Clone(a.data)
+}
 
 // Archive returns the installed package for a guide, or nil for a metadata-only guide.
 func (r *Registry) Archive(id GuideID) *Archive {
+	if r == nil {
+		return nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.archives[id]

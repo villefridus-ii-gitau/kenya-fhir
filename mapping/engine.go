@@ -53,7 +53,7 @@ func NewEngine(profReg *profiles.Registry, termReg *terminology.Registry) *Engin
 // RegisterSpec registers a parsed MappingSpec by its Name. A nil spec is
 // ignored rather than causing a nil-pointer panic in long-running services.
 func (e *Engine) RegisterSpec(spec *MappingSpec) {
-	if spec == nil {
+	if e == nil || spec == nil {
 		return
 	}
 	e.mu.Lock()
@@ -81,6 +81,9 @@ func (e *Engine) ensureRegistries() {
 
 // GetSpec retrieves a registered MappingSpec by name.
 func (e *Engine) GetSpec(name string) (*MappingSpec, bool) {
+	if e == nil {
+		return nil, false
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	s, ok := e.specs[name]
@@ -92,6 +95,9 @@ func (e *Engine) GetSpec(name string) (*MappingSpec, bool) {
 
 // ListSpecs returns all registered MappingSpecs.
 func (e *Engine) ListSpecs() []*MappingSpec {
+	if e == nil {
+		return nil
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	out := make([]*MappingSpec, 0, len(e.specs))
@@ -103,6 +109,9 @@ func (e *Engine) ListSpecs() []*MappingSpec {
 
 // LoadDir reads all mapping files in dir and registers them.
 func (e *Engine) LoadDir(dir string) error {
+	if e == nil {
+		return fmt.Errorf("mapping engine is not initialized; use NewEngine")
+	}
 	specs, err := LoadMappingsDir(dir)
 	if err != nil {
 		return err
@@ -147,6 +156,9 @@ func MissingMappingError(name string, registered []string) error {
 
 // Names returns a snapshot of the registered mapping names.
 func (e *Engine) Names() []string {
+	if e == nil {
+		return nil
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	out := make([]string, 0, len(e.specs))
@@ -157,6 +169,9 @@ func (e *Engine) Names() []string {
 }
 
 func (e *Engine) resolveProfile(spec *MappingSpec) (profiles.MappingProfile, error) {
+	if e == nil {
+		return profiles.MappingProfile{}, fmt.Errorf("mapping engine is not initialized; use NewEngine")
+	}
 	e.mu.Lock()
 	e.ensureRegistries()
 	e.mu.Unlock()
@@ -182,6 +197,9 @@ func (e *Engine) resolveProfile(spec *MappingSpec) (profiles.MappingProfile, err
 
 // ToFHIR transforms an application data map into a FHIR R4 resource map according to mappingName.
 func (e *Engine) ToFHIR(mappingName string, source map[string]any) (map[string]any, error) {
+	if e == nil {
+		return nil, fmt.Errorf("mapping engine is not initialized; use NewEngine")
+	}
 	e.mu.RLock()
 	spec, ok := e.specs[mappingName]
 	e.mu.RUnlock()
@@ -275,6 +293,9 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 
 // FromFHIR converts a FHIR R4 resource back into the application's field structure.
 func (e *Engine) FromFHIR(mappingName string, fhirResource map[string]any) (map[string]any, error) {
+	if e == nil {
+		return nil, fmt.Errorf("mapping engine is not initialized; use NewEngine")
+	}
 	e.mu.RLock()
 	spec, ok := e.specs[mappingName]
 	e.mu.RUnlock()

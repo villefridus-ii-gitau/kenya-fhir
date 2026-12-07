@@ -215,6 +215,9 @@ func (r *Registry) ensureMaps() {
 
 // RegisterValueSet supplies a local expansion in addition to the published package terminology.
 func (r *Registry) RegisterValueSet(url string, codings []Coding) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ensureMaps()
@@ -244,6 +247,9 @@ func (r *Registry) registerValueSet(url string, codings []Coding) {
 // Returns (true, true) if ValueSet is known and code is valid, (false, true) if known and invalid,
 // or (true, false) if ValueSet is not locally expanded.
 func (r *Registry) ValidateCodeInValueSet(valueSetURL, code string) (valid bool, knownVS bool) {
+	if r == nil {
+		return true, false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	cleanURL := strings.Split(valueSetURL, "|")[0]
@@ -261,6 +267,9 @@ func (r *Registry) ValidateCodeInValueSet(valueSetURL, code string) (valid bool,
 // target FHIR code, an exact match (localCode == coding.Code) is preferred, and
 // otherwise the lexicographically smallest local code is selected.
 func (r *Registry) RegisterConceptMap(name, sourceSystem, targetSystem string, entries map[string]Coding) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ensureMaps()
@@ -292,6 +301,9 @@ func (r *Registry) RegisterConceptMap(name, sourceSystem, targetSystem string, e
 // Translate converts an application local code using an approved ConceptMap.
 // Returns ErrUnmappedClinicalCode if the map or code is absent.
 func (r *Registry) Translate(mapName, localCode string) (Coding, error) {
+	if r == nil {
+		return Coding{}, fmt.Errorf("%w: terminology registry is not initialized; use NewRegistry", ErrUnmappedClinicalCode)
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	cm, ok := r.conceptMaps[mapName]
@@ -313,6 +325,9 @@ func (r *Registry) Translate(mapName, localCode string) (Coding, error) {
 
 // ReverseTranslate maps a FHIR code back to its local application code if present in the ConceptMap.
 func (r *Registry) ReverseTranslate(mapName, fhirCode string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	cm, ok := r.conceptMaps[mapName]

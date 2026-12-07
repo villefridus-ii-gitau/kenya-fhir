@@ -80,7 +80,7 @@ func requireSecureDownloadURL(raw string) error {
 // by a caller-supplied HTTP client. The shared client's settings stay intact.
 func (pm *PackageManager) downloadClient() *http.Client {
 	client := http.Client{Timeout: 30 * time.Second}
-	if pm.HTTPClient != nil {
+	if pm != nil && pm.HTTPClient != nil {
 		client = *pm.HTTPClient
 	}
 	checkRedirect := client.CheckRedirect
@@ -168,6 +168,15 @@ type rawIG struct {
 // FetchOfficialPackage downloads (or reads from cache) a DHA IG package.tgz, verifies its SHA-256
 // if pinned on the descriptor, loads all StructureDefinitions, and audits upstream anomalies.
 func (pm *PackageManager) FetchOfficialPackage(ctx context.Context, guide GuideID) (*PackageLoadResult, error) {
+	if pm == nil {
+		return nil, fmt.Errorf("package manager is not initialized; use NewPackageManager")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if pm.Registry == nil {
+		pm.Registry = emptyRegistry()
+	}
 	desc, err := pm.Registry.ResolveGuide(string(guide))
 	if err != nil {
 		return nil, err
@@ -235,6 +244,12 @@ func (pm *PackageManager) FetchOfficialPackage(ctx context.Context, guide GuideI
 // LoadFromTarGz parses an HL7 FHIR NPM package.tgz stream, optionally verifies SHA-256,
 // registers its StructureDefinitions, and records upstream issues without altering official resources.
 func (pm *PackageManager) LoadFromTarGz(guide GuideID, r io.Reader, expectedSHA256 string) (*PackageLoadResult, error) {
+	if pm == nil {
+		return nil, fmt.Errorf("package manager is not initialized; use NewPackageManager")
+	}
+	if r == nil {
+		return nil, fmt.Errorf("package archive reader is nil")
+	}
 	raw, err := readLimited(r, maxArchiveSize)
 	if err != nil {
 		return nil, fmt.Errorf("reading package archive: %w", err)
@@ -254,6 +269,12 @@ func readLimited(r io.Reader, n int64) ([]byte, error) {
 }
 
 func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 string) (*PackageLoadResult, error) {
+	if pm == nil {
+		return nil, fmt.Errorf("package manager is not initialized; use NewPackageManager")
+	}
+	if pm.Registry == nil {
+		pm.Registry = emptyRegistry()
+	}
 	sum := sha256.Sum256(raw)
 	actualSHA := hex.EncodeToString(sum[:])
 	checksumMatched := strings.EqualFold(expectedSHA256, actualSHA)
@@ -421,6 +442,7 @@ func (pm *PackageManager) loadArchive(guide GuideID, raw []byte, expectedSHA256 
 	}
 	reg := pm.Registry
 	reg.mu.Lock()
+	reg.ensureMaps()
 	for _, old := range reg.byGuide[guide] {
 		delete(reg.profiles, canonicalKey{guide, old.CanonicalURL})
 	}
@@ -573,6 +595,9 @@ func structureDefToProfile(guide GuideID, version string, sd *rawStructureDefini
 
 // DiffProfiles compares an old and new ProfileDefinition to detect breaking changes on guide upgrade.
 func DiffProfiles(oldProf, newProf *ProfileDefinition) []ProfileChange {
+	if oldProf == nil || newProf == nil {
+		return nil
+	}
 	var changes []ProfileChange
 	for path, newEl := range newProf.Elements {
 		oldEl, existed := oldProf.Elements[path]

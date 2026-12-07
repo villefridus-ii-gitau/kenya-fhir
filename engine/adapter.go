@@ -292,6 +292,9 @@ func (a *FHIRAdapter) transformSpec(ctx context.Context, spec *mapping.MappingSp
 
 // transformRecord maps and validates the same revision without formatting JSON.
 func (a *FHIRAdapter) transformRecord(ctx context.Context, spec *mapping.MappingSpec, record map[string]any) (*TransformResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -462,6 +465,9 @@ func decodeFHIRInput(fhirInput any) (map[string]any, error) {
 }
 
 func (a *FHIRAdapter) reverseSpec(ctx context.Context, spec *mapping.MappingSpec, resMap map[string]any, strict bool) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -507,6 +513,9 @@ func (a *FHIRAdapter) ComposeBundle(opts BundleOptions, items []BundleItem) (map
 
 // ComposeBundleContext builds and validates a Bundle within the caller's context.
 func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptions, items []BundleItem) (map[string]any, validation.ValidationResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := a.ready(); err != nil {
 		return nil, validation.ValidationResult{}, err
 	}
@@ -718,6 +727,9 @@ func (a *FHIRAdapter) CheckGuideUpgrade(newProfile *profiles.ProfileDefinition) 
 
 // FetchAndTransform executes Mode B managed ingestion from the configured SourceConnector.
 func (a *FHIRAdapter) FetchAndTransform(ctx context.Context, mappingName, collection string, opts sources.QueryOptions) ([]*TransformResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := a.ready(); err != nil {
 		return nil, err
 	}

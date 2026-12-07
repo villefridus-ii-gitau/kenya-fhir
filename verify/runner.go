@@ -98,11 +98,17 @@ func (r *Runner) RunQuick(ctx context.Context, q QuickOptions) (*VerificationRep
 
 // RunSuite executes every TestCase in suite and returns a full VerificationReport.
 func (r *Runner) RunSuite(ctx context.Context, suite *VerifySuite) (*VerificationReport, error) {
+	if r == nil {
+		return nil, fmt.Errorf("verify runner is not initialized; use NewRunner")
+	}
 	if suite == nil {
 		return nil, fmt.Errorf("verify suite is nil")
 	}
 	if len(suite.Cases) == 0 {
 		return nil, fmt.Errorf("verify suite %q must define at least one test case", suite.Name)
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

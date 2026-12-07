@@ -46,6 +46,9 @@ func cloneValue(v any) any {
 
 // Page visits only as many matching records as the caller requested.
 func Page(ctx context.Context, rows []map[string]any, filters map[string]any, limit, offset int) ([]map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if limit < 0 || offset < 0 {
 		return nil, fmt.Errorf("limit and offset must be nonnegative")
 	}

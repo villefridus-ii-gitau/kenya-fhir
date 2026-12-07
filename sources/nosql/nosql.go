@@ -36,6 +36,9 @@ func NewMemoryDocumentStore() *MemoryDocumentStore {
 
 // Insert appends one or more documents to the named collection.
 func (m *MemoryDocumentStore) Insert(collection string, docs ...map[string]any) {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.data == nil {
@@ -48,6 +51,9 @@ func (m *MemoryDocumentStore) Insert(collection string, docs ...map[string]any) 
 
 // ListCollections returns sorted collection names currently stored in memory.
 func (m *MemoryDocumentStore) ListCollections(context.Context) ([]string, error) {
+	if m == nil {
+		return nil, fmt.Errorf("memory document store is not initialized; use NewMemoryDocumentStore")
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	cols := make([]string, 0, len(m.data))
@@ -59,6 +65,9 @@ func (m *MemoryDocumentStore) ListCollections(context.Context) ([]string, error)
 }
 
 func (m *MemoryDocumentStore) Find(ctx context.Context, collection string, filter map[string]any, limit, offset int) ([]map[string]any, error) {
+	if m == nil {
+		return nil, fmt.Errorf("memory document store is not initialized; use NewMemoryDocumentStore")
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	docs, ok := m.data[collection]
@@ -69,6 +78,9 @@ func (m *MemoryDocumentStore) Find(ctx context.Context, collection string, filte
 }
 
 func (m *MemoryDocumentStore) Changes(_ context.Context, collection, since string) ([]sources.ChangeEvent, error) {
+	if m == nil {
+		return nil, fmt.Errorf("memory document store is not initialized; use NewMemoryDocumentStore")
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	docs := m.data[collection]

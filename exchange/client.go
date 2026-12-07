@@ -179,10 +179,18 @@ func NewClient(cfg Config) *Client {
 }
 
 // Stage returns the environment selected for this transport.
-func (c *Client) Stage() EnvironmentStage { return c.cfg.Stage }
+func (c *Client) Stage() EnvironmentStage {
+	if c == nil {
+		return ""
+	}
+	return c.cfg.Stage
+}
 
 // AuditLog returns a copy of all recorded PHI-safe audit entries.
 func (c *Client) AuditLog() []AuditEntry {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := make([]AuditEntry, len(c.audits))
@@ -219,6 +227,9 @@ func (c *Client) SubmitResourceWithOptions(ctx context.Context, resource map[str
 }
 
 func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]any, opts SubmissionOptions) (*ExchangeResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if c == nil || c.httpClient == nil {
 		return nil, fmt.Errorf("exchange client is not initialized; use NewClient")
 	}

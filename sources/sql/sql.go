@@ -82,6 +82,9 @@ type DBExecutor struct {
 }
 
 func (d *DBExecutor) PingContext(ctx context.Context) error {
+	if d == nil || d.DB == nil {
+		return fmt.Errorf("DBExecutor has no database; pass a *sql.DB to NewFromStdDB")
+	}
 	return d.DB.PingContext(ctx)
 }
 
@@ -95,6 +98,12 @@ func (d *DBExecutor) QueryRows(ctx context.Context, query string, args ...any) (
 }
 
 func (d *DBExecutor) readRows(ctx context.Context, query string, args []any, emit func(map[string]any) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if d == nil || d.DB == nil {
+		return fmt.Errorf("DBExecutor has no database; pass a *sql.DB to NewFromStdDB")
+	}
 	rows, err := d.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -131,6 +140,9 @@ func (d *DBExecutor) readRows(ctx context.Context, query string, args []any, emi
 }
 
 func (d *DBExecutor) Close() error {
+	if d == nil || d.DB == nil {
+		return fmt.Errorf("DBExecutor has no database; pass a *sql.DB to NewFromStdDB")
+	}
 	return d.DB.Close()
 }
 
@@ -193,6 +205,9 @@ func Open(dialect Dialect, dsn, schemaName string) (*Connector, error) {
 // OpenContext opens a database connection and verifies it within ctx. Callers
 // must register the matching driver as for Open.
 func OpenContext(ctx context.Context, dialect Dialect, dsn, schemaName string) (*Connector, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -316,6 +331,9 @@ func (c *Connector) placeholder(idx int) string {
 }
 
 func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := c.requireDialect(); err != nil {
 		return nil, err
 	}
@@ -415,6 +433,9 @@ func (c *Connector) discoverSQLiteSchema(ctx context.Context) ([]sources.TableSc
 }
 
 func (c *Connector) FetchRecords(ctx context.Context, table string, opts sources.QueryOptions) ([]map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	exec, err := c.requireExec()
 	if err != nil {
 		return nil, err
@@ -568,6 +589,9 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 }
 
 func (c *Connector) TrackChanges(ctx context.Context, table string, since string) ([]sources.ChangeEvent, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := c.requireDialect(); err != nil {
 		return nil, err
 	}
