@@ -212,6 +212,40 @@ def _normalize_version(value: Any, guide: str) -> str:
     return cleaned
 
 
+def _validate_target_path(path: Any, where: str, system: Any = None) -> None:
+    """Validate a FHIR target path: element shape, brackets and slices.
+
+    Named slices must be known (identifier/extension discriminators from
+    the Kenya tables) unless the rule carries an explicit system;
+    otherwise the slice silently creates discriminator-less phantom
+    entries that can never be read back.
+    """
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError(f"{where} target must be a non-empty string")
+    if path != path.strip():
+        raise ValueError(f"{where} target {path!r} has surrounding whitespace")
+    try:
+        segs = _parse_path(path)
+    except ValueError as exc:
+        raise ValueError(f"{where} target {path!r}: {exc}") from exc
+    for seg in segs:
+        slice_name = seg.get("slice")
+        if slice_name is None or system:
+            continue
+        if seg["name"] == "identifier" and slice_name not in IDENTIFIER_SYSTEMS:
+            known = ", ".join(sorted(IDENTIFIER_SYSTEMS))
+            raise ValueError(
+                f"{where} target {path!r}: unknown identifier slice {slice_name!r}"
+                f"{_suggest(slice_name, IDENTIFIER_SYSTEMS)} (known slices: {known})"
+            )
+        if seg["name"] == "extension" and slice_name not in EXTENSION_URLS:
+            known = ", ".join(sorted(EXTENSION_URLS))
+            raise ValueError(
+                f"{where} target {path!r}: unknown extension slice {slice_name!r}"
+                f"{_suggest(slice_name, EXTENSION_URLS)} (known slices: {known})"
+            )
+
+
 def _validate_rule(rule: Any, where: str) -> None:
     if not isinstance(rule, dict):
         raise TypeError(f"{where} must be a dict, got {type(rule).__name__}")
@@ -221,8 +255,8 @@ def _validate_rule(rule: Any, where: str) -> None:
     transform = rule.get("transform")
     if transform is not None and transform != "" and transform not in KNOWN_TRANSFORMS:
         raise ValueError(f"Unknown transform {transform!r} in {where}{_suggest(transform, KNOWN_TRANSFORMS)}")
-    if "target" in rule and (not isinstance(rule["target"], str) or not rule["target"].strip()):
-        raise ValueError(f"{where} target must be a non-empty string")
+    if "target" in rule:
+        _validate_target_path(rule["target"], where, system=rule.get("system"))
 
 
 def _validate_spec(spec: Any, where: str = "mapping spec") -> Dict[str, Any]:
@@ -240,6 +274,8 @@ def _validate_spec(spec: Any, where: str = "mapping spec") -> Dict[str, Any]:
             raise TypeError(f"{where} {field!r} must be a string, got {type(spec[field]).__name__}")
     if "defaults" in spec and not isinstance(spec["defaults"], dict):
         raise TypeError(f"{where} 'defaults' must be a dict")
+    for default_path in spec.get("defaults") or {}:
+        _validate_target_path(default_path, f"{where} default")
     fields = spec.get("fields") or {}
     if not isinstance(fields, dict):
         raise TypeError(f"{where} 'fields' must be a dict")
@@ -437,13 +473,21 @@ def _coerce_scalar(v: str) -> Any:
 
 
 def _parse_path(path: str) -> List[Dict[str, Any]]:
+    if not isinstance(path, str) or not path:
+        raise ValueError("Mapping path must be a non-empty string")
     if len(path) > 1024 or path.count(".") >= 64:
         raise ValueError("Mapping path exceeds size limit")
     segs = []
     for part in path.split("."):
-        m = re.match(r"^([^\[]+)\[([^\]]+)\]$", part)
-        if m:
+        if not part:
+            raise ValueError(f"Invalid mapping path {path!r}: empty segment")
+        if "[" in part or "]" in part:
+            m = re.match(r"^([^\[]+)\[([^\]]+)\]$", part)
+            if not m:
+                raise ValueError(f"Invalid mapping path {path!r}: malformed bracket in segment {part!r}")
             name, inner = m.group(1), m.group(2)
+            if not re.fullmatch(r"[a-z][A-Za-z0-9]*", name):
+                raise ValueError(f"Invalid mapping path {path!r}: invalid element name {name!r}")
             if inner.isdigit():
                 if int(inner) > 1023:
                     raise ValueError("Mapping array index exceeds 1023")
@@ -453,6 +497,8 @@ def _parse_path(path: str) -> List[Dict[str, Any]]:
                     raise ValueError("Invalid mapping slice name")
                 segs.append({"name": name, "index": None, "slice": inner})
         else:
+            if not re.fullmatch(r"[a-z][A-Za-z0-9]*", part):
+                raise ValueError(f"Invalid mapping path {path!r}: invalid element name {part!r}")
             segs.append({"name": part, "index": None, "slice": None})
     return segs
 
@@ -490,6 +536,11 @@ def _set_path(root: Dict[str, Any], path: str, value: Any, system: Optional[str]
         else:
             slice_name = seg["slice"]
             disc_field, disc_val = _resolve_slice_discriminator(name, slice_name, system)
+            if not disc_val:
+                raise ValueError(
+                    f"unknown slice {slice_name!r} for {name!r} in mapping path {path!r}"
+                    f"{_suggest(slice_name, IDENTIFIER_SYSTEMS if name == 'identifier' else EXTENSION_URLS if name == 'extension' else [])}"
+                )
             pos = -1
             for j, item in enumerate(arr):
                 if isinstance(item, dict) and disc_val and item.get(disc_field) == disc_val:
@@ -526,6 +577,11 @@ def _get_path(root: Dict[str, Any], path: str, system: Optional[str] = None) -> 
             cur = nxt[seg["index"]]
         else:
             disc_field, disc_val = _resolve_slice_discriminator(seg["name"], seg["slice"], system)
+            if not disc_val:
+                raise ValueError(
+                    f"unknown slice {seg['slice']!r} for {seg['name']!r} in mapping path"
+                    f"{_suggest(seg['slice'], IDENTIFIER_SYSTEMS if seg['name'] == 'identifier' else EXTENSION_URLS if seg['name'] == 'extension' else [])}"
+                )
             match = None
             for item in nxt:
                 if isinstance(item, dict) and disc_val and item.get(disc_field) == disc_val:

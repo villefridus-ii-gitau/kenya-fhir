@@ -365,6 +365,44 @@ class TestPythonHardening(unittest.TestCase):
         with self.assertRaises(TypeError):
             adapter.import_routes(123)
 
+    def test_target_path_validation(self):
+        adapter = FHIRAdapter(guide="core")
+
+        def spec_with(target, **rule_extra):
+            rule = {"target": target}
+            rule.update(rule_extra)
+            return {"name": "t", "resource": "Patient", "fields": {"x": rule}}
+
+        for bad in ["", ".", "name..family", "name[abc", "name[]", "name[0][1]",
+                    "Gender", "birth date", "name[1024]", " identifier[shaNumber].value"]:
+            with self.assertRaises(ValueError, msg=f"target {bad!r} should be rejected"):
+                adapter.register_mapping(spec_with(bad))
+
+        # Unknown named slices are rejected with the known names listed.
+        with self.assertRaises(ValueError) as ctx:
+            adapter.register_mapping(spec_with("identifier[emai].value"))
+        self.assertIn("emai", str(ctx.exception))
+        self.assertIn("shaNumber", str(ctx.exception))
+
+        with self.assertRaises(ValueError):
+            adapter.register_mapping(spec_with("extension[unknownExtension].valueString"))
+
+        # Known slices and explicit-system slices are accepted.
+        adapter.register_mapping(spec_with("identifier[shaNumber].value"))
+        adapter.register_mapping(spec_with("extension[personWithDisability].valueBoolean"))
+        adapter.register_mapping(spec_with("identifier[customSlice].value", system="https://example.org/cs"))
+
+        # Specs smuggled straight into the registry (bypassing
+        # registration) still cannot create phantom slice entries.
+        adapter.specs["smuggled"] = {
+            "name": "smuggled", "resource": "Patient",
+            "fields": {"x": {"target": "identifier[emai].value"}},
+        }
+        with self.assertRaises(ValueError):
+            adapter.to_fhir("smuggled", {"x": "S1"})
+        with self.assertRaises(ValueError):
+            adapter.from_fhir("smuggled", {"resourceType": "Patient", "identifier": [{"value": "S1"}]})
+
     def test_load_mappings_reports_bad_files(self):
         import tempfile
 
