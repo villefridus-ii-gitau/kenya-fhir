@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -192,7 +191,7 @@ func TestLoadMappingsDirDuplicatesAndNonRegular(t *testing.T) {
 
 	if runtime.GOOS != "windows" {
 		dir3 := t.TempDir()
-		if err := syscall.Mkfifo(filepath.Join(dir3, "pipe.yaml"), 0o600); err == nil {
+		if makeFIFO(filepath.Join(dir3, "pipe.yaml")) {
 			done := make(chan error, 1)
 			go func() { _, e := mapping.LoadMappingsDir(dir3); done <- e }()
 			select {
