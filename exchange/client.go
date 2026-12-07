@@ -41,6 +41,13 @@ const (
 var ErrCertificationRequired = errors.New("production HIE/SHA exchange blocked: DHA certification attestation and CertificationID are required")
 
 // Config configures the secure HIE/SHA FHIR exchange client.
+//
+// Zero-value semantics are explicit wherever a zero could mean "none"
+// versus "default": MaxRetries 0 means the default of 3 retries (set
+// DisableRetries instead for exactly one attempt), Timeout 0 means 15s,
+// InitialBackoff 0 means 150ms, AuditCapacity 0 means 256 entries, and
+// RequestsPerSecond 0 means unlimited. ValidateConfig reports
+// contradictory combinations instead of guessing.
 type Config struct {
 	BaseURL               string
 	Stage                 EnvironmentStage
@@ -49,12 +56,19 @@ type Config struct {
 	FacilityMFLCode       string
 	CertificationAttested bool
 	CertificationID       string
-	MaxRetries            int
-	InitialBackoff        time.Duration
-	RequestsPerSecond     float64
-	Timeout               time.Duration
-	Transport             http.RoundTripper // Optional transport for private CAs or mutual TLS.
-	AuditCapacity         int               // Number of recent submissions retained. Defaults to 256.
+	// MaxRetries is the number of retries after the first attempt.
+	// Zero uses the default of 3; it cannot express "no retries" —
+	// set DisableRetries (here or per submission) for exactly one attempt.
+	MaxRetries int
+	// DisableRetries makes every submission from this client exactly one
+	// HTTP attempt, regardless of MaxRetries. Setting both DisableRetries
+	// and a non-zero MaxRetries is rejected by ValidateConfig/NewClient.
+	DisableRetries    bool
+	InitialBackoff    time.Duration     // First retry delay. Zero defaults to 150ms.
+	RequestsPerSecond float64           // Zero means unlimited.
+	Timeout           time.Duration     // Per-request timeout. Zero defaults to 15s.
+	Transport         http.RoundTripper // Optional transport for private CAs or mutual TLS.
+	AuditCapacity     int               // Number of recent submissions retained. Zero defaults to 256.
 }
 
 // SubmissionOptions configures a single logical FHIR submission.
@@ -133,6 +147,9 @@ func NewClient(cfg Config) *Client {
 		setErr(fmt.Errorf("MaxRetries must be nonnegative"))
 	} else if cfg.MaxRetries > 10 {
 		setErr(fmt.Errorf("MaxRetries exceeds 10"))
+	}
+	if cfg.DisableRetries && cfg.MaxRetries != 0 {
+		setErr(fmt.Errorf("DisableRetries is true but MaxRetries is %d: set one or the other (DisableRetries makes exactly one attempt)", cfg.MaxRetries))
 	}
 	if cfg.MaxRetries == 0 {
 		cfg.MaxRetries = 3
@@ -295,7 +312,7 @@ func (c *Client) postFHIR(ctx context.Context, path string, payload map[string]a
 	endpoint := c.endpoint + path
 	rt, _ := payload["resourceType"].(string)
 	maxRetries := c.cfg.MaxRetries
-	if opts.DisableRetries {
+	if opts.DisableRetries || c.cfg.DisableRetries {
 		maxRetries = 0
 	}
 
