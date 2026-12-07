@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,8 +101,22 @@ type Connector struct {
 	store      DocumentStore
 }
 
+// NormalizeDriver canonicalizes a user-supplied NoSQL provider name: casing
+// and surrounding whitespace are removed and the common abbreviation "mongo"
+// maps to "mongodb". Unknown names are returned lower-cased as spelled; the
+// name is a label for the caller-supplied DocumentStore, so custom backends
+// remain allowed.
+func NormalizeDriver(driverName string) string {
+	name := strings.ToLower(strings.TrimSpace(driverName))
+	if name == "mongo" {
+		name = "mongodb"
+	}
+	return name
+}
+
 // NewConnector constructs a NoSQL source Connector.
 func NewConnector(driverName string, store DocumentStore) *Connector {
+	driverName = NormalizeDriver(driverName)
 	if driverName == "" {
 		driverName = "mongodb"
 	}

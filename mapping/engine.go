@@ -174,7 +174,7 @@ func (e *Engine) resolveProfile(spec *MappingSpec) (profiles.MappingProfile, err
 	}
 	// A resource-only mapping can run without profile metadata when its installed guide has no matching profile.
 	desc, guideErr := e.profiles.ResolveGuide(string(guide))
-	if guideErr != nil || (spec.Version != "" && spec.Version != desc.Version) {
+	if guideErr != nil || (spec.Version != "" && profiles.NormalizeVersion(spec.Version) != desc.Version) {
 		return prof, err
 	}
 	return prof, nil
@@ -203,9 +203,16 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 	}
 
 	identity := prof.Identity()
-	resType := spec.Resource
-	if resType == "" {
+	resType := strings.TrimSpace(spec.Resource)
+	if identity.ResourceType != "" {
+		if resType != "" && !strings.EqualFold(resType, identity.ResourceType) {
+			return nil, fmt.Errorf("mapping %q declares resource %q but profile %q is for %q", spec.Name, spec.Resource, identity.ID, identity.ResourceType)
+		}
+		// The profile's spelling is canonical: "patient" must not be
+		// emitted as resourceType "patient".
 		resType = identity.ResourceType
+	} else if canonical, ok := e.profiles.CanonicalResourceType(resType); ok {
+		resType = canonical
 	}
 	out := map[string]any{
 		"resourceType": resType,

@@ -114,6 +114,10 @@ func NewClient(cfg Config) *Client {
 			cfgErr = err
 		}
 	}
+	// Canonicalize casing/whitespace before the production certification
+	// gate below, so "Production" can neither slip past the gate nor be
+	// reported as an unknown stage.
+	cfg.Stage = EnvironmentStage(strings.ToLower(strings.TrimSpace(string(cfg.Stage))))
 	if cfg.Stage == "" {
 		cfg.Stage = StageSandbox
 	}

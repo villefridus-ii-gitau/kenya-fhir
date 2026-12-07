@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
 )
 
@@ -26,6 +27,47 @@ const (
 	DialectSQLServer Dialect = "sqlserver"
 	DialectOracle    Dialect = "oracle"
 )
+
+// dialectAliases maps common user spellings of a dialect to its canonical
+// value. Lookup is case-insensitive and ignores surrounding whitespace.
+var dialectAliases = map[string]Dialect{
+	"postgres":   DialectPostgres,
+	"postgresql": DialectPostgres,
+	"pgsql":      DialectPostgres,
+	"mysql":      DialectMySQL,
+	"mariadb":    DialectMySQL,
+	"sqlite":     DialectSQLite,
+	"sqlite3":    DialectSQLite,
+	"sqlserver":  DialectSQLServer,
+	"sql-server": DialectSQLServer,
+	"mssql":      DialectSQLServer,
+	"oracle":     DialectOracle,
+}
+
+var knownDialects = []string{
+	string(DialectPostgres), string(DialectMySQL), string(DialectSQLite),
+	string(DialectSQLServer), string(DialectOracle),
+}
+
+// NormalizeDialect canonicalizes a user-supplied dialect name. The second
+// result reports whether the name was recognized.
+func NormalizeDialect(d Dialect) (Dialect, bool) {
+	canonical, ok := dialectAliases[strings.ToLower(strings.TrimSpace(string(d)))]
+	return canonical, ok
+}
+
+func unknownDialectError(d Dialect) error {
+	return fmt.Errorf("unknown SQL dialect %q (allowed: %s)%s", d, strings.Join(knownDialects, ", "),
+		suggest.Hint(string(d), knownDialectNames()))
+}
+
+func knownDialectNames() []string {
+	names := make([]string, 0, len(dialectAliases))
+	for name := range dialectAliases {
+		names = append(names, name)
+	}
+	return names
+}
 
 // QueryExecutor abstracts *sql.DB so callers can inject standard database/sql or mocks without heavy driver bloat.
 type QueryExecutor interface {
@@ -101,7 +143,14 @@ type Connector struct {
 }
 
 // NewConnector creates a SQL Connector with the given dialect and QueryExecutor.
+// The dialect is canonicalized (case, whitespace and common aliases such as
+// "postgresql"); an unrecognized dialect is retained as spelled so the first
+// operation can report it with a suggestion instead of silently generating
+// wrongly-quoted SQL.
 func NewConnector(dialect Dialect, schemaName string, exec QueryExecutor) *Connector {
+	if canonical, ok := NormalizeDialect(dialect); ok {
+		dialect = canonical
+	}
 	if schemaName == "" && dialect == DialectPostgres {
 		schemaName = "public"
 	}
@@ -111,6 +160,20 @@ func NewConnector(dialect Dialect, schemaName string, exec QueryExecutor) *Conne
 		watermarkColumn: "updated_at",
 		exec:            exec,
 	}
+}
+
+// requireDialect rejects empty or misspelled dialects before any SQL is built.
+func (c *Connector) requireDialect() error {
+	if c == nil {
+		return fmt.Errorf("sql connector is not initialized; use NewConnector")
+	}
+	if _, ok := NormalizeDialect(c.dialect); !ok {
+		if strings.TrimSpace(string(c.dialect)) == "" {
+			return fmt.Errorf("SQL dialect is required (allowed: %s)", strings.Join(knownDialects, ", "))
+		}
+		return unknownDialectError(c.dialect)
+	}
+	return nil
 }
 
 // NewFromStdDB wraps a standard *database/sql.DB.
@@ -133,6 +196,11 @@ func OpenContext(ctx context.Context, dialect Dialect, dsn, schemaName string) (
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	canonical, recognized := NormalizeDialect(dialect)
+	if !recognized {
+		return nil, unknownDialectError(dialect)
+	}
+	dialect = canonical
 	var driverName string
 	switch dialect {
 	case DialectPostgres:
@@ -183,6 +251,9 @@ func (c *Connector) requireExec() (QueryExecutor, error) {
 }
 
 func (c *Connector) Connect(ctx context.Context) error {
+	if err := c.requireDialect(); err != nil {
+		return err
+	}
 	exec, err := c.requireExec()
 	if err != nil {
 		return err
@@ -245,6 +316,9 @@ func (c *Connector) placeholder(idx int) string {
 }
 
 func (c *Connector) DiscoverSchema(ctx context.Context) ([]sources.TableSchema, error) {
+	if err := c.requireDialect(); err != nil {
+		return nil, err
+	}
 	if _, err := c.requireExec(); err != nil {
 		return nil, err
 	}
@@ -353,6 +427,9 @@ func (c *Connector) FetchRecords(ctx context.Context, table string, opts sources
 }
 
 func (c *Connector) recordsQuery(table string, opts sources.QueryOptions) (string, []any, error) {
+	if err := c.requireDialect(); err != nil {
+		return "", nil, err
+	}
 	if opts.Limit < 0 || opts.Offset < 0 {
 		return "", nil, fmt.Errorf("limit and offset must be nonnegative")
 	}
@@ -491,6 +568,9 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 }
 
 func (c *Connector) TrackChanges(ctx context.Context, table string, since string) ([]sources.ChangeEvent, error) {
+	if err := c.requireDialect(); err != nil {
+		return nil, err
+	}
 	exec, err := c.requireExec()
 	if err != nil {
 		return nil, err

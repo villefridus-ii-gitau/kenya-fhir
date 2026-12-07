@@ -14,6 +14,42 @@ import (
 // GuideID identifies one of the six official Kenya DHA FHIR Implementation Guides.
 type GuideID string
 
+// NormalizeVersion canonicalizes a user-supplied guide version so that the
+// common spellings "1.0.0", "v1.0.0" and " 1.0.0 " all compare equal to the
+// installed version. It deliberately does not invent missing components:
+// "1.0" stays "1.0" and still mismatches a "1.0.0" guide.
+func NormalizeVersion(version string) string {
+	v := strings.TrimSpace(version)
+	if len(v) > 0 && (v[0] == 'v' || v[0] == 'V') {
+		v = strings.TrimSpace(v[1:])
+	}
+	return v
+}
+
+// CanonicalResourceType returns the correctly-cased FHIR resource type for a
+// case-insensitive name (for example "patient" -> "Patient"), searching every
+// registered guide's profiles. The second result is false when no registered
+// profile uses that resource type.
+func (r *Registry) CanonicalResourceType(name string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	key := strings.TrimSpace(name)
+	if key == "" {
+		return "", false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, byID := range r.byGuide {
+		for _, p := range byID {
+			if p != nil && p.ResourceType != "" && strings.EqualFold(p.ResourceType, key) {
+				return p.ResourceType, true
+			}
+		}
+	}
+	return "", false
+}
+
 const (
 	GuideCore    GuideID = "core"
 	GuideEClaims GuideID = "eclaims"
@@ -412,7 +448,7 @@ func (r *Registry) ValidationTarget(guide GuideID, version, hint string) (*Guide
 		return nil, nil, profile, err
 	}
 	desc := cloneGuide(g)
-	if version != "" && version != g.Version {
+	if version != "" && NormalizeVersion(version) != g.Version {
 		return desc, nil, profile, fmt.Errorf("guide %q has version %q, requested %q", g.ID, g.Version, version)
 	}
 	if hint != "" {
@@ -433,12 +469,12 @@ func (r *Registry) HasProfileCanonical(guide GuideID, resourceType, canonical st
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	p := r.profiles[canonicalKey{guide, url}]
-	return p != nil && p.Kind == "resource" && p.ResourceType == resourceType && (!versioned || version == p.Version)
+	return p != nil && p.Kind == "resource" && strings.EqualFold(p.ResourceType, resourceType) && (!versioned || NormalizeVersion(version) == p.Version)
 }
 
 // The caller holds the registry's read lock.
 func (r *Registry) resolveProfile(g *GuideDescriptor, version, hint string) (*ProfileDefinition, error) {
-	if version != "" && version != g.Version {
+	if version != "" && NormalizeVersion(version) != g.Version {
 		return nil, fmt.Errorf("guide %q has version %q, requested %q", g.ID, g.Version, version)
 	}
 	key := strings.TrimSpace(hint)
@@ -447,7 +483,7 @@ func (r *Registry) resolveProfile(g *GuideDescriptor, version, hint string) (*Pr
 	}
 	canonical, requestedVersion, versioned := strings.Cut(key, "|")
 	if p := r.profiles[canonicalKey{g.ID, canonical}]; p != nil {
-		if versioned && requestedVersion != p.Version {
+		if versioned && NormalizeVersion(requestedVersion) != p.Version {
 			return nil, fmt.Errorf("profile %q has version %q", canonical, p.Version)
 		}
 		return p, nil

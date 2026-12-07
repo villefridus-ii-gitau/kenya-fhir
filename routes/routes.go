@@ -88,6 +88,7 @@ func ParseRoutePack(data []byte) (*RoutePack, error) {
 		} else {
 			pack.Routes[i].Method = strings.ToUpper(strings.TrimSpace(pack.Routes[i].Method))
 		}
+		pack.Routes[i].Mode = RouteMode(strings.ToLower(strings.TrimSpace(string(pack.Routes[i].Mode))))
 		if pack.Routes[i].Mode == "" {
 			pack.Routes[i].Mode = ModeToFHIR
 		}
@@ -135,10 +136,12 @@ func ValidatePack(pack *RoutePack, reg *profiles.Registry) error {
 			return fmt.Errorf("route %q has unsupported HTTP method %q (allowed: GET, POST, PUT)", r.ID, r.Method)
 		}
 
-		switch r.Mode {
+		switch RouteMode(strings.ToLower(strings.TrimSpace(string(r.Mode)))) {
 		case ModeToFHIR, ModeFromFHIR, ModeValidate, ModeBundle:
 		default:
-			return fmt.Errorf("route %q has invalid mode %q", r.ID, r.Mode)
+			return fmt.Errorf("route %q has invalid mode %q (allowed: %s)%s", r.ID, r.Mode,
+				strings.Join([]string{string(ModeToFHIR), string(ModeFromFHIR), string(ModeValidate), string(ModeBundle)}, ", "),
+				suggest.Hint(string(r.Mode), []string{string(ModeToFHIR), string(ModeFromFHIR), string(ModeValidate), string(ModeBundle)}))
 		}
 
 		if (r.Mode == ModeToFHIR || r.Mode == ModeFromFHIR) && strings.TrimSpace(r.Mapping) == "" {

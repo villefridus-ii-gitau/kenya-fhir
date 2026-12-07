@@ -115,9 +115,10 @@ func NewAdapter(cfg Config) (*FHIRAdapter, error) {
 		return nil, err
 	}
 	cfg.Guide = desc.ID
-	if cfg.Version != "" && cfg.Version != desc.Version {
+	if cfg.Version != "" && profiles.NormalizeVersion(cfg.Version) != desc.Version {
 		return nil, fmt.Errorf("guide version %q is not installed (installed version: %q)", cfg.Version, desc.Version)
 	}
+	cfg.Version = profiles.NormalizeVersion(cfg.Version)
 	termReg := terminology.NewRegistry()
 	mapper := mapping.NewEngine(profReg, termReg)
 	if cfg.PackageCache == "" {
@@ -301,7 +302,7 @@ func (a *FHIRAdapter) validateMapping(ctx context.Context, spec *mapping.Mapping
 	if specGuide == "" {
 		specGuide = profiles.GuideCore
 	}
-	if specGuide != guide {
+	if resolved, err := a.profiles.ResolveGuide(string(specGuide)); err != nil || resolved.ID != guide {
 		guide, version = specGuide, ""
 	}
 	if spec.Version != "" {

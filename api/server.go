@@ -244,6 +244,7 @@ func (s *Server) ImportRoutePack(pack *routes.RoutePack) error {
 		cp := r
 		cp.Path = routes.JoinPath(prefix, r.Path)
 		cp.Method = strings.ToUpper(strings.TrimSpace(cp.Method))
+		cp.Mode = routes.RouteMode(strings.ToLower(strings.TrimSpace(string(cp.Mode))))
 		if _, dupID := s.byID[cp.ID]; dupID {
 			return fmt.Errorf("route id %q is already imported", cp.ID)
 		}
@@ -257,6 +258,7 @@ func (s *Server) ImportRoutePack(pack *routes.RoutePack) error {
 		cp := r
 		cp.Path = routes.JoinPath(prefix, r.Path)
 		cp.Method = strings.ToUpper(strings.TrimSpace(cp.Method))
+		cp.Mode = routes.RouteMode(strings.ToLower(strings.TrimSpace(string(cp.Mode))))
 		key := cp.Method + " " + cp.Path
 		s.imported = append(s.imported, cp)
 		s.byID[cp.ID] = cp
