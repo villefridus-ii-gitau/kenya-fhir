@@ -1,0 +1,94 @@
+name: Nightly Stress
+
+# Scheduled deep testing that is too slow or too flaky-prone for every PR:
+# repeated race runs with shuffled test order, longer fuzz bursts, full
+# benchmarks, and live Postgres/MySQL integration tests. Failures here
+# page the maintainers via GitHub's scheduled-workflow failure emails;
+# the per-PR workflow (ci.yml) remains the merge gate.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  race-shuffle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - name: Race detector, repeated and shuffled
+        run: go test -race -count=3 -shuffle=on -p 1 ./...
+
+  fuzz-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - name: Fuzz bursts
+        run: |
+          go test -run '^$' -fuzz=FuzzParseMapping -fuzztime=45s ./mapping/
+          go test -run '^$' -fuzz=FuzzTransformRecord -fuzztime=45s ./mapping/
+          go test -run '^$' -fuzz=FuzzJSONStrictDecode -fuzztime=30s ./internal/strictdecode/
+          go test -run '^$' -fuzz=FuzzParseRoutePack -fuzztime=30s ./routes/
+          go test -run '^$' -fuzz=FuzzRedactPHISummary -fuzztime=30s ./exchange/
+      - name: Benchmarks at full duration
+        run: |
+          go test -run '^$' -bench '^(BenchmarkOneShotTransform|BenchmarkAdapterTransform)$' -benchtime=1s -benchmem .
+          go test -run '^$' -bench '^BenchmarkKenyaEClaimsTransform$' -benchtime=1s -benchmem ./engine/
+          go test -run '^$' -bench '^BenchmarkKenyaCorePatient$' -benchtime=1s -benchmem ./validation/
+
+  database-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: testpw
+          POSTGRES_DB: testdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: testpw
+          MYSQL_DATABASE: testdb
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -uroot -ptestpw"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+    env:
+      KENYA_FHIR_TEST_POSTGRES_DSN: postgres://postgres:testpw@localhost:5432/testdb?sslmode=disable
+      KENYA_FHIR_TEST_MYSQL_DSN: root:testpw@tcp(127.0.0.1:3306)/testdb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - name: Live Postgres/MySQL integration tests
+        run: go test ./sources/sql/ -run TestSQLIntegration -v -count=1

@@ -21,6 +21,9 @@ jobs:
           - os: ubuntu-latest
             go: '1.27.x'
             race: true
+          - os: ubuntu-latest
+            go: '1.27.x'
+            cover: true
           - os: macos-latest
             go: '1.27.x'
           - os: windows-latest
@@ -44,7 +47,20 @@ jobs:
       - run: go vet ./...
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
-      - run: go test -p 2 ./...
+      - if: '!matrix.cover'
+        run: go test -p 2 ./...
+      - if: matrix.cover
+        name: Test with coverage
+        run: go test -coverprofile=coverage.out -p 2 ./...
+      - if: matrix.cover
+        name: Coverage floor
+        run: |
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $3); print $3}')
+          echo "total statement coverage: ${total}% (floor 50%)"
+          awk -v t="$total" 'BEGIN { if (t < 50) { print "coverage below floor 50%"; exit 1 } }'
+      - if: matrix.cover
+        name: Staticcheck (pinned)
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - if: matrix.race
         run: go test -race -p 1 ./...
         env:

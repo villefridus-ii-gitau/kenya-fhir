@@ -18,7 +18,6 @@ type mockSQLExec struct {
 	queries []string
 	args    [][]any
 	pages   map[int][]map[string]any
-	callNum int
 }
 
 func (m *mockSQLExec) PingContext(context.Context) error { return nil }

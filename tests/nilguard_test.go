@@ -159,34 +159,34 @@ func TestNilReceiversDoNotPanic(t *testing.T) {
 	// Nil context.Context must not panic either (treated as Background).
 	real := newMisuseAdapter(t)
 	probe("adapter nil ctx TransformSpecContext", func() error {
-		_, e := real.TransformSpecContext(nil, spec, map[string]any{"patient_id": "P1"})
+		_, e := real.TransformSpecContext(nil, spec, map[string]any{"patient_id": "P1"}) //lint:ignore SA1012 intentional nil-context misuse test
 		return e
 	})
 	probe("adapter nil ctx FromFHIRSpecContext", func() error {
-		_, e := real.FromFHIRSpecContext(nil, spec, map[string]any{"resourceType": "Patient", "id": "P1"}, false)
+		_, e := real.FromFHIRSpecContext(nil, spec, map[string]any{"resourceType": "Patient", "id": "P1"}, false) //lint:ignore SA1012 intentional nil-context misuse test
 		return e
 	})
-	probe("adapter nil ctx ComposeBundleContext", func() error { _, _, e := real.ComposeBundleContext(nil, engine.BundleOptions{}, nil); return e })
+	probe("adapter nil ctx ComposeBundleContext", func() error { _, _, e := real.ComposeBundleContext(nil, engine.BundleOptions{}, nil); return e }) //lint:ignore SA1012 intentional nil-context misuse test
 	probe("adapter nil ctx ValidateForGuide", func() error {
-		_ = real.ValidateForGuide(nil, profiles.GuideCore, "", "", map[string]any{"resourceType": "Patient"})
+		_ = real.ValidateForGuide(nil, profiles.GuideCore, "", "", map[string]any{"resourceType": "Patient"}) //lint:ignore SA1012 intentional nil-context misuse test
 		return nil
 	})
-	probe("adapter nil ctx FetchAndTransform", func() error { _, e := real.FetchAndTransform(nil, "p", "t", sources.QueryOptions{}); return e })
+	probe("adapter nil ctx FetchAndTransform", func() error { _, e := real.FetchAndTransform(nil, "p", "t", sources.QueryOptions{}); return e }) //lint:ignore SA1012 intentional nil-context misuse test
 	probe("validator zero nil ctx ValidateContext", func() error {
-		_ = (&validation.Validator{}).ValidateContext(nil, profiles.GuideCore, "", "", map[string]any{"resourceType": "Patient"})
+		_ = (&validation.Validator{}).ValidateContext(nil, profiles.GuideCore, "", "", map[string]any{"resourceType": "Patient"}) //lint:ignore SA1012 intentional nil-context misuse test
 		return nil
 	})
 	probe("verify nil ctx RunSuite", func() error {
-		_, e := r0.RunSuite(nil, &verify.VerifySuite{Name: "s", Cases: []verify.TestCase{{Name: "c", RouteID: "nope.nope"}}})
+		_, e := r0.RunSuite(nil, &verify.VerifySuite{Name: "s", Cases: []verify.TestCase{{Name: "c", RouteID: "nope.nope"}}}) //lint:ignore SA1012 intentional nil-context misuse test
 		return e
 	})
 	probe("exchange nil ctx SubmitBundle", func() error {
 		cl := exchange.NewClient(exchange.Config{BaseURL: "ftp://invalid.example"})
-		_, e := cl.SubmitBundle(nil, map[string]any{"resourceType": "Bundle"})
+		_, e := cl.SubmitBundle(nil, map[string]any{"resourceType": "Bundle"}) //lint:ignore SA1012 intentional nil-context misuse test
 		return e
 	})
 	probe("sql nil ctx OpenContext", func() error {
-		_, e := sqlsource.OpenContext(nil, sqlsource.DialectSQLite, ":memory:", "")
+		_, e := sqlsource.OpenContext(nil, sqlsource.DialectSQLite, ":memory:", "") //lint:ignore SA1012 intentional nil-context misuse test
 		return e
 	})
 	probe("profiles DiffProfiles nil", func() error { _ = profiles.DiffProfiles(nil, nil); return nil })
