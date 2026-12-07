@@ -548,6 +548,12 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 		return nil, validation.ValidationResult{}, fmt.Errorf("invalid bundle timestamp %q: %w", opts.Timestamp, err)
 	}
 
+	if len(items) == 0 {
+		return nil, validation.ValidationResult{}, fmt.Errorf("at least one bundle item is required")
+	}
+	if opts.BundleID != "" && (!resourceIDPattern.MatchString(opts.BundleID) || opts.BundleID == "." || opts.BundleID == "..") {
+		return nil, validation.ValidationResult{}, fmt.Errorf("invalid bundle id %q", opts.BundleID)
+	}
 	if opts.FullURLBase != "" {
 		u, err := url.Parse(opts.FullURLBase)
 		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(opts.FullURLBase, "#") {
@@ -582,16 +588,14 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 
 		var res map[string]any
 		if item.Resource != nil {
-			res = item.Resource
-			if opts.ResolveRefs {
-				raw, err := json.Marshal(res)
-				if err != nil {
-					return nil, validation.ValidationResult{}, err
-				}
-				res = nil
-				if err = jsonutil.Unmarshal(raw, &res); err != nil {
-					return nil, validation.ValidationResult{}, err
-				}
+			// Always clone: the bundle must not alias (and later rewrite)
+			// the caller's resource map.
+			raw, err := json.Marshal(item.Resource)
+			if err != nil {
+				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d resource: %w", idx, err)
+			}
+			if err = jsonutil.Unmarshal(raw, &res); err != nil {
+				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d resource: %w", idx, err)
 			}
 		} else if specified == 1 {
 			var spec *mapping.MappingSpec
@@ -617,7 +621,7 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 				}
 			}
 		} else {
-			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d must provide Resource or MappingName", idx)
+			return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d must provide Resource, Mapping or MappingName", idx)
 		}
 		rt, _ := res["resourceType"].(string)
 		id, _ := res["id"].(string)
@@ -632,6 +636,11 @@ func (a *FHIRAdapter) ComposeBundleContext(ctx context.Context, opts BundleOptio
 			fullURL = strings.TrimRight(opts.FullURLBase, "/") + "/" + rt + "/" + id
 		} else {
 			fullURL = "urn:uuid:" + uuid.NewString()
+		}
+		for _, previous := range fullURLs[:idx] {
+			if previous == fullURL {
+				return nil, validation.ValidationResult{}, fmt.Errorf("bundle item %d duplicates fullUrl %q", idx, fullURL)
+			}
 		}
 		fullURLs[idx] = fullURL
 		if rt != "" && id != "" {
@@ -708,7 +717,17 @@ func (a *FHIRAdapter) ExportStructureMap(mappingName string) (map[string]any, er
 	if !ok {
 		return nil, mapping.MissingMappingError(mappingName, a.mapper.Names())
 	}
-	prof, _, _ := a.profiles.ResolveProfile(spec.Guide, spec.Version, spec.Profile)
+	if strings.ContainsAny(spec.Name, " 	/") {
+		return nil, fmt.Errorf("mapping name %q cannot be used as a StructureMap id/url", spec.Name)
+	}
+	hint := spec.Profile
+	if hint == "" {
+		hint = spec.Resource
+	}
+	prof, _, profErr := a.profiles.ResolveProfile(a.effectiveSpecGuide(spec), spec.Version, hint)
+	if profErr != nil && spec.Profile != "" {
+		return nil, fmt.Errorf("mapping %q profile: %w", spec.Name, profErr)
+	}
 	return mapping.ExportStructureMap(spec, prof), nil
 }
 

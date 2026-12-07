@@ -1,10 +1,13 @@
 package mapping
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -318,8 +321,16 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 
 	// Derive resource id from id_field if not explicitly mapped
 	if _, hasID := out["id"]; !hasID && spec.IDField != "" {
-		if idVal, ok := lookupSourceValue(source, spec.IDField); ok && idVal != nil && fmt.Sprint(idVal) != "" {
-			out["id"] = sanitizeFHIRID(fmt.Sprint(idVal))
+		if idVal, ok := lookupSourceValue(source, spec.IDField); ok && idVal != nil {
+			if !isScalarValue(idVal) {
+				rv := reflect.ValueOf(idVal)
+				isNil := (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface || rv.Kind() == reflect.Map || rv.Kind() == reflect.Slice) && rv.IsNil()
+				if !isNil {
+					return nil, fmt.Errorf("mapping %q id_field %q must be a scalar value, got %T", spec.Name, spec.IDField, idVal)
+				}
+			} else if s := fmt.Sprint(idVal); strings.TrimSpace(s) != "" {
+				out["id"] = sanitizeFHIRID(s)
+			}
 		}
 	}
 
@@ -516,7 +527,18 @@ func allNameSplitRules(rules []TargetRule) bool {
 
 func (e *Engine) applyForwardTransform(val any, rule TargetRule) (any, error) {
 	if rule.ConceptMap != "" {
-		coding, err := e.terminology.Translate(rule.ConceptMap, fmt.Sprint(val))
+		key, err := scalarString(val)
+		if err != nil {
+			return nil, fmt.Errorf("concept_map %q: %w", rule.ConceptMap, err)
+		}
+		coding, err := e.terminology.Translate(rule.ConceptMap, key)
+		if err != nil {
+			if trimmed := strings.TrimSpace(key); trimmed != key {
+				if retry, retryErr := e.terminology.Translate(rule.ConceptMap, trimmed); retryErr == nil {
+					coding, err = retry, nil
+				}
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -536,27 +558,55 @@ func (e *Engine) applyForwardTransform(val any, rule TargetRule) (any, error) {
 	switch rule.Transform {
 	case "", "identity":
 		if rule.ReferenceResource != "" {
-			return formatReference(rule.ReferenceResource, fmt.Sprint(val)), nil
+			refType, refVal, err := e.referenceParts(rule, val)
+			if err != nil {
+				return nil, err
+			}
+			return formatReference(refType, refVal), nil
 		}
 		return val, nil
 	case "date":
 		if t, ok := val.(time.Time); ok {
 			return t.Format("2006-01-02"), nil
 		}
-		return normalizeDate(fmt.Sprint(val))
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
+		return normalizeDate(s)
 	case "datetime":
 		if t, ok := val.(time.Time); ok {
 			return t.UTC().Format(time.RFC3339), nil
 		}
-		return normalizeDateTime(fmt.Sprint(val))
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
+		return normalizeDateTime(s)
 	case "lower":
-		return strings.ToLower(strings.TrimSpace(fmt.Sprint(val))), nil
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
+		return strings.ToLower(strings.TrimSpace(s)), nil
 	case "upper":
-		return strings.ToUpper(strings.TrimSpace(fmt.Sprint(val))), nil
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
+		return strings.ToUpper(strings.TrimSpace(s)), nil
 	case "trim":
-		return strings.TrimSpace(fmt.Sprint(val)), nil
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
+		return strings.TrimSpace(s), nil
 	case "split_name_given":
-		parts := strings.Fields(fmt.Sprint(val))
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
+		parts := strings.Fields(s)
 		if len(parts) <= 1 {
 			given := make([]any, 0, len(parts))
 			for _, p := range parts {
@@ -571,21 +621,35 @@ func (e *Engine) applyForwardTransform(val any, rule TargetRule) (any, error) {
 		}
 		return given, nil
 	case "split_name_family":
-		parts := strings.Fields(fmt.Sprint(val))
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
+		parts := strings.Fields(s)
 		if len(parts) == 0 {
 			return "", nil
 		}
 		return parts[len(parts)-1], nil
 	case "kenya_phone":
-		return normalizeKenyaPhone(fmt.Sprint(val)), nil
-	case "reference":
-		res := rule.ReferenceResource
-		if res == "" {
-			return map[string]any{"reference": fmt.Sprint(val)}, nil
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
 		}
-		return formatReference(res, fmt.Sprint(val)), nil
+		return normalizeKenyaPhone(s)
+	case "reference":
+		refType, refVal, err := e.referenceParts(rule, val)
+		if err != nil {
+			return nil, err
+		}
+		if refType == "" {
+			return map[string]any{"reference": refVal}, nil
+		}
+		return formatReference(refType, refVal), nil
 	case "codeable_concept":
-		s := fmt.Sprint(val)
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
 		coding := map[string]any{"code": s}
 		if rule.System != "" {
 			coding["system"] = rule.System
@@ -595,7 +659,10 @@ func (e *Engine) applyForwardTransform(val any, rule TargetRule) (any, error) {
 			"text":   s,
 		}, nil
 	case "coding":
-		s := fmt.Sprint(val)
+		s, err := scalarString(val)
+		if err != nil {
+			return nil, err
+		}
 		coding := map[string]any{"code": s}
 		if rule.System != "" {
 			coding["system"] = rule.System
@@ -604,6 +671,9 @@ func (e *Engine) applyForwardTransform(val any, rule TargetRule) (any, error) {
 	case "money_kes":
 		if num, ok := val.(json.Number); ok {
 			return map[string]any{"value": num, "currency": "KES"}, nil
+		}
+		if iv, ok := integerString(val); ok {
+			return map[string]any{"value": json.Number(iv), "currency": "KES"}, nil
 		}
 		num, err := toFloat64(val)
 		if err != nil {
@@ -615,13 +685,108 @@ func (e *Engine) applyForwardTransform(val any, rule TargetRule) (any, error) {
 	}
 }
 
+// scalarString renders a scalar source value for string transforms. Maps,
+// slices and typed nils are errors instead of Go-syntax strings such as
+// "map[]" or "<nil>" leaking into FHIR output.
+func scalarString(val any) (string, error) {
+	if val == nil {
+		return "", fmt.Errorf("expected a scalar value, got nil")
+	}
+	switch v := val.(type) {
+	case string:
+		return v, nil
+	case json.Number:
+		return v.String(), nil
+	}
+	rv := reflect.ValueOf(val)
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
+		if rv.IsNil() {
+			return "", fmt.Errorf("expected a scalar value, got nil %T", val)
+		}
+	}
+	if s, ok := val.(fmt.Stringer); ok {
+		return s.String(), nil
+	}
+	switch rv.Kind() {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return fmt.Sprint(val), nil
+	}
+	return "", fmt.Errorf("expected a scalar value, got %T", val)
+}
+
+func integerString(val any) (string, bool) {
+	rv := reflect.ValueOf(val)
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(rv.Int(), 10), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return strconv.FormatUint(rv.Uint(), 10), true
+	}
+	return "", false
+}
+
+func isScalarValue(val any) bool {
+	if val == nil {
+		return false
+	}
+	switch val.(type) {
+	case string, json.Number, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64:
+		return true
+	}
+	_, isStringer := val.(fmt.Stringer)
+	return isStringer
+}
+
+// referenceParts validates and canonicalizes a reference transform's inputs.
+func (e *Engine) referenceParts(rule TargetRule, val any) (string, string, error) {
+	s, err := scalarString(val)
+	if err != nil {
+		return "", "", err
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", "", fmt.Errorf("empty reference value")
+	}
+	if strings.Contains(s, "\\") {
+		return "", "", fmt.Errorf("invalid reference %q", s)
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if seg == ".." || seg == "." {
+			return "", "", fmt.Errorf("invalid reference %q", s)
+		}
+	}
+	resType := strings.TrimSpace(rule.ReferenceResource)
+	if resType != "" && e != nil && e.profiles != nil {
+		if canonical, ok := e.profiles.CanonicalResourceType(resType); ok {
+			resType = canonical
+		} else if !resourceTypeNamePattern.MatchString(resType) {
+			return "", "", fmt.Errorf("invalid reference_resource %q", rule.ReferenceResource)
+		}
+	}
+	return resType, s, nil
+}
+
+var resourceTypeNamePattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+
 func (e *Engine) applyReverseTransform(val any, rule TargetRule) any {
 	if rule.ConceptMap != "" {
-		code := extractCode(val)
-		if local, ok := e.terminology.ReverseTranslate(rule.ConceptMap, code); ok {
-			return local
+		candidates := extractCodings(val)
+		for _, cand := range candidates {
+			if local, ok := e.terminology.ReverseTranslateInSystem(rule.ConceptMap, cand.system, cand.code); ok {
+				return local
+			}
 		}
-		return code
+		if len(candidates) > 0 {
+			return candidates[0].code
+		}
+		return extractCode(val)
 	}
 
 	switch rule.Transform {
@@ -671,6 +836,40 @@ func unwrapReference(val any) any {
 		}
 	}
 	return val
+}
+
+type codingCandidate struct{ system, code string }
+
+// extractCodings lists every coding carried by a value (bare code string,
+// Coding, or CodeableConcept), in preference order, so reverse ConceptMap
+// translation can skip codings from the wrong code system instead of
+// trusting the first one blindly.
+func extractCodings(val any) []codingCandidate {
+	switch v := val.(type) {
+	case string:
+		return []codingCandidate{{"", v}}
+	case map[string]any:
+		var out []codingCandidate
+		system, _ := v["system"].(string)
+		if c, ok := v["code"].(string); ok {
+			out = append(out, codingCandidate{system, c})
+		}
+		if codings, ok := v["coding"].([]any); ok {
+			for _, item := range codings {
+				if m, ok := item.(map[string]any); ok {
+					if c, ok := m["code"].(string); ok {
+						sys, _ := m["system"].(string)
+						out = append(out, codingCandidate{sys, c})
+					}
+				}
+			}
+		}
+		if t, ok := v["text"].(string); ok {
+			out = append(out, codingCandidate{"", t})
+		}
+		return out
+	}
+	return nil
 }
 
 func extractCode(val any) string {
@@ -726,33 +925,81 @@ func normalizeDateTime(raw string) (string, error) {
 	return "", fmt.Errorf("invalid FHIR dateTime %q", raw)
 }
 
-func normalizeKenyaPhone(raw string) string {
-	s := strings.ReplaceAll(strings.TrimSpace(raw), " ", "")
-	s = strings.ReplaceAll(s, "-", "")
-	if strings.HasPrefix(s, "07") || strings.HasPrefix(s, "01") {
-		return "+254" + s[1:]
+func normalizeKenyaPhone(raw string) (string, error) {
+	s := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "", ".", "").Replace(strings.TrimSpace(raw))
+	isDigits := func(v string) bool {
+		if v == "" {
+			return false
+		}
+		for _, r := range v {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
 	}
-	if strings.HasPrefix(s, "254") {
-		return "+" + s
+	switch {
+	case strings.HasPrefix(s, "+"):
+		digits := s[1:]
+		if !isDigits(digits) || len(digits) < 7 || len(digits) > 15 {
+			return "", fmt.Errorf("invalid Kenyan phone number %q", raw)
+		}
+		return "+" + digits, nil
+	case isDigits(s) && (strings.HasPrefix(s, "07") || strings.HasPrefix(s, "01")):
+		if len(s) != 10 {
+			return "", fmt.Errorf("invalid Kenyan phone number %q", raw)
+		}
+		return "+254" + s[1:], nil
+	case isDigits(s) && strings.HasPrefix(s, "254") && len(s) == 12:
+		return "+" + s, nil
+	case isDigits(s) && len(s) == 9 && (s[0] == '7' || s[0] == '1'):
+		return "+254" + s, nil
+	case isDigits(s) && len(s) >= 11 && len(s) <= 15:
+		return "+" + s, nil
 	}
-	return s
+	return "", fmt.Errorf("invalid Kenyan phone number %q", raw)
 }
 
 func toFloat64(val any) (float64, error) {
+	var f float64
 	switch v := val.(type) {
 	case float64:
-		return v, nil
+		f = v
 	case float32:
-		return float64(v), nil
+		f = float64(v)
 	case int:
-		return float64(v), nil
+		f = float64(v)
+	case int8:
+		f = float64(v)
+	case int16:
+		f = float64(v)
+	case int32:
+		f = float64(v)
 	case int64:
-		return float64(v), nil
+		f = float64(v)
+	case uint:
+		f = float64(v)
+	case uint8:
+		f = float64(v)
+	case uint16:
+		f = float64(v)
+	case uint32:
+		f = float64(v)
+	case uint64:
+		f = float64(v)
 	case string:
-		return strconv.ParseFloat(strings.TrimSpace(v), 64)
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return 0, err
+		}
+		f = parsed
 	default:
 		return 0, fmt.Errorf("unsupported numeric type %T", val)
 	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("non-finite numeric value %v", val)
+	}
+	return f, nil
 }
 
 var fhirIDSanitizer = regexp.MustCompile(`[^A-Za-z0-9\-\.]`)
@@ -760,7 +1007,10 @@ var fhirIDSanitizer = regexp.MustCompile(`[^A-Za-z0-9\-\.]`)
 func sanitizeFHIRID(raw string) string {
 	s := fhirIDSanitizer.ReplaceAllString(strings.TrimSpace(raw), "-")
 	if len(s) > 64 {
-		s = s[:64]
+		// Plain truncation would make distinct long IDs collide; keep a
+		// hash suffix so the result stays unique within the 64-char limit.
+		sum := sha256.Sum256([]byte(s))
+		s = s[:55] + "-" + hex.EncodeToString(sum[:4])
 	}
 	return s
 }

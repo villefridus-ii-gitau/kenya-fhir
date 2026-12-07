@@ -1,6 +1,7 @@
 package mapping
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -234,7 +235,7 @@ func TestAllTransformsNestedPathsDefaultsAndErrors(t *testing.T) {
 	if !ok || metaApp["id"] != "P 99" {
 		t.Fatalf("expected nested meta_app.id restored, got %+v", back)
 	}
-	if back["org_ref"] != "MFL-13080" || back["code_cc"] != "M" || back["code_c"] != "sw" || back["fee"] != float64(2500) {
+	if back["org_ref"] != "MFL-13080" || back["code_cc"] != "M" || back["code_c"] != "sw" || fmt.Sprint(back["fee"]) != "2500" {
 		t.Fatalf("unexpected reverse transforms: %+v", back)
 	}
 

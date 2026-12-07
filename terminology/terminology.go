@@ -345,6 +345,48 @@ func (r *Registry) Translate(mapName, localCode string) (Coding, error) {
 	return coding, nil
 }
 
+// ReverseTranslateInSystem is ReverseTranslate restricted to ConceptMap
+// entries whose coding system equals system (when system is non-empty): a
+// coding from another code system that merely shares the code text must not
+// be translated through this map.
+func (r *Registry) ReverseTranslateInSystem(mapName, system, fhirCode string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureSeededLocked()
+	cm, ok := r.conceptMaps[mapName]
+	if !ok {
+		return "", false
+	}
+	keys := make([]string, 0, len(cm.Forward))
+	for localCode := range cm.Forward {
+		keys = append(keys, localCode)
+	}
+	sort.Strings(keys)
+	var fallback string
+	for _, localCode := range keys {
+		coding := cm.Forward[localCode]
+		if coding.Code != fhirCode {
+			continue
+		}
+		if system != "" && coding.System != system {
+			continue
+		}
+		if localCode == fhirCode {
+			return localCode, true
+		}
+		if fallback == "" {
+			fallback = localCode
+		}
+	}
+	if fallback != "" {
+		return fallback, true
+	}
+	return "", false
+}
+
 // ReverseTranslate maps a FHIR code back to its local application code if present in the ConceptMap.
 func (r *Registry) ReverseTranslate(mapName, fhirCode string) (string, bool) {
 	if r == nil {

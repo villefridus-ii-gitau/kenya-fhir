@@ -103,6 +103,11 @@ func ExportStructureMap(spec *MappingSpec, prof *profiles.ProfileDefinition) map
 
 // ImportStructureMap converts an HL7 FHIR R4 StructureMap resource into a MappingSpec.
 func ImportStructureMap(sm map[string]any) (*MappingSpec, error) {
+	if normalized, err := normalizeFHIRValue(sm); err == nil {
+		if m, ok := normalized.(map[string]any); ok {
+			sm = m
+		}
+	}
 	if sm["resourceType"] != "StructureMap" {
 		return nil, fmt.Errorf("expected resourceType StructureMap, got %v", sm["resourceType"])
 	}
@@ -163,6 +168,10 @@ func ImportStructureMap(sm map[string]any) (*MappingSpec, error) {
 			if len(sources) == 0 || len(targets) == 0 {
 				continue
 			}
+			if len(sources) > 1 || len(targets) > 1 {
+				ruleName, _ := r["name"].(string)
+				return nil, fmt.Errorf("StructureMap rule %q has %d sources and %d targets; only one-to-one rules can be imported", ruleName, len(sources), len(targets))
+			}
 			srcObj, _ := sources[0].(map[string]any)
 			tgtObj, _ := targets[0].(map[string]any)
 			srcEl, _ := srcObj["element"].(string)
@@ -189,6 +198,9 @@ func ImportStructureMap(sm map[string]any) (*MappingSpec, error) {
 		}
 	}
 
+	if err := ValidateTransforms(spec); err != nil {
+		return nil, fmt.Errorf("importing StructureMap %q: %w", name, err)
+	}
 	return spec, nil
 }
 
