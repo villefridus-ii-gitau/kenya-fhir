@@ -430,12 +430,29 @@ func (v *Validator) declaresGuideProfile(guide profiles.GuideID, resourceType st
 	return false
 }
 
+// normalizeSeverity maps a caller-supplied severity onto the FHIR
+// OperationOutcome issue-severity codes (fatal|error|warning|information),
+// tolerating casing and the SDK's own "info" spelling. Unknown values are
+// errors, matching how a failed validation should surface.
+func normalizeSeverity(s Severity) string {
+	switch strings.ToLower(strings.TrimSpace(string(s))) {
+	case "fatal":
+		return "fatal"
+	case "warning", "warn":
+		return "warning"
+	case "information", "info", "informational":
+		return "information"
+	default:
+		return "error"
+	}
+}
+
 // ToOperationOutcome converts a ValidationResult into an HL7 FHIR R4 OperationOutcome resource.
 func ToOperationOutcome(res ValidationResult) map[string]any {
 	issues := make([]any, 0, len(res.Issues))
 	for _, iss := range res.Issues {
 		entry := map[string]any{
-			"severity":    string(iss.Severity),
+			"severity":    normalizeSeverity(iss.Severity),
 			"code":        "processing",
 			"diagnostics": fmt.Sprintf("[%s] %s", iss.Code, iss.Message),
 		}
@@ -445,11 +462,19 @@ func ToOperationOutcome(res ValidationResult) map[string]any {
 		issues = append(issues, entry)
 	}
 	if len(issues) == 0 {
-		issues = append(issues, map[string]any{
-			"severity":    "information",
-			"code":        "informational",
-			"diagnostics": "Validation succeeded with 0 issues",
-		})
+		if res.Valid {
+			issues = append(issues, map[string]any{
+				"severity":    "information",
+				"code":        "informational",
+				"diagnostics": "Validation succeeded with 0 issues",
+			})
+		} else {
+			issues = append(issues, map[string]any{
+				"severity":    "error",
+				"code":        "exception",
+				"diagnostics": "Validation failed without recorded issues (no validation result)",
+			})
+		}
 	}
 	return map[string]any{
 		"resourceType": "OperationOutcome",

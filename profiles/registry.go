@@ -229,6 +229,9 @@ func (r *Registry) ensureMaps() {
 }
 
 func (r *Registry) registerGuide(g *GuideDescriptor) {
+	if strings.TrimSpace(string(g.ID)) == "" {
+		return // A guide without an ID would register the empty alias.
+	}
 	if r.guides[g.ID] != nil {
 		for alias, id := range r.aliases {
 			if id == g.ID {
@@ -237,12 +240,24 @@ func (r *Registry) registerGuide(g *GuideDescriptor) {
 		}
 	}
 	r.guides[g.ID] = cloneGuide(g)
-	r.aliases[strings.ToLower(string(g.ID))] = g.ID
+	// Register aliases without letting one guide hijack another guide's
+	// name: the first registration wins, later claimants are ignored.
+	setAlias := func(name string) {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "" {
+			return
+		}
+		if existing, ok := r.aliases[key]; ok && existing != g.ID {
+			return
+		}
+		r.aliases[key] = g.ID
+	}
+	setAlias(string(g.ID))
 	if g.PackageName != "" {
-		r.aliases[strings.ToLower(g.PackageName)] = g.ID
+		setAlias(g.PackageName)
 	}
 	for _, a := range g.Aliases {
-		r.aliases[strings.ToLower(a)] = g.ID
+		setAlias(a)
 	}
 	if _, ok := r.byGuide[g.ID]; !ok {
 		r.byGuide[g.ID] = make(map[string]*ProfileDefinition)
@@ -373,7 +388,7 @@ func (r *Registry) ListProfiles(guide GuideID) []*ProfileDefinition {
 		}
 		return out
 	}
-	gid, ok := r.aliases[strings.ToLower(string(guide))]
+	gid, ok := r.aliases[strings.ToLower(strings.TrimSpace(string(guide)))]
 	if !ok {
 		gid = guide
 	}
@@ -495,6 +510,9 @@ func (r *Registry) HasProfileCanonical(guide GuideID, resourceType, canonical st
 	url, version, versioned := strings.Cut(canonical, "|")
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if gid, ok := r.aliases[strings.ToLower(strings.TrimSpace(string(guide)))]; ok {
+		guide = gid
+	}
 	p := r.profiles[canonicalKey{guide, url}]
 	return p != nil && p.Kind == "resource" && strings.EqualFold(p.ResourceType, resourceType) && (!versioned || NormalizeVersion(version) == p.Version)
 }
@@ -591,5 +609,8 @@ func (r *Registry) Archive(id GuideID) *Archive {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if gid, ok := r.aliases[strings.ToLower(strings.TrimSpace(string(id)))]; ok {
+		id = gid
+	}
 	return r.archives[id]
 }

@@ -113,9 +113,10 @@ func ParseMapping(data []byte) (*MappingSpec, error) {
 	if spec.Name == "" {
 		return nil, fmt.Errorf("mapping spec is missing required 'name'")
 	}
-	if spec.Guide == "" {
-		spec.Guide = profiles.GuideCore
-	}
+	// Guide is deliberately left empty when omitted: the caller's adapter
+	// (or WithGuide option) supplies the effective guide, so a guideless
+	// mapping validated through an eClaims adapter is not silently
+	// validated as Core. An explicit guide in the mapping still wins.
 	if spec.Resource == "" && spec.Profile == "" {
 		return nil, fmt.Errorf("mapping %q must specify 'resource' or 'profile'", spec.Name)
 	}
@@ -123,30 +124,107 @@ func ParseMapping(data []byte) (*MappingSpec, error) {
 		return nil, fmt.Errorf("mapping %q defines no fields; add at least one field mapping or a default", spec.Name)
 	}
 	for path := range spec.Defaults {
-		if _, err := parsePath(path); err != nil {
+		segs, err := parsePath(path)
+		if err != nil {
 			return nil, err
 		}
+		// Defaults may set meta.* (checked against the profile canonical
+		// at transform time); resourceType is always reserved.
+		if len(segs) > 0 && segs[0].name == "resourceType" {
+			return nil, fmt.Errorf("mapping %q default %q targets reserved element \"resourceType\"", spec.Name, path)
+		}
 	}
+	type targetRef struct {
+		field     string
+		target    string
+		segs      []pathSegment
+		transform string
+	}
+	var allTargets []targetRef
 	for fieldName, field := range spec.Fields {
+		if strings.TrimSpace(fieldName) == "" {
+			return nil, fmt.Errorf("mapping %q has a field with an empty name", spec.Name)
+		}
 		rules := field.Rules()
 		if len(rules) == 0 {
 			return nil, fmt.Errorf("mapping %q field %q specifies no target; use 'target' or 'targets'", spec.Name, fieldName)
 		}
 		seenTargets := make(map[string]bool, len(rules))
 		for _, rule := range rules {
-			if _, err := parsePath(rule.Target); err != nil {
+			segs, err := parsePath(rule.Target)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkReservedTarget(spec.Name, fmt.Sprintf("field %q target %q", fieldName, rule.Target), segs); err != nil {
 				return nil, err
 			}
 			if seenTargets[rule.Target] {
 				return nil, fmt.Errorf("mapping %q field %q maps target %q more than once", spec.Name, fieldName, rule.Target)
 			}
 			seenTargets[rule.Target] = true
+			allTargets = append(allTargets, targetRef{fieldName, rule.Target, segs, rule.Transform})
+		}
+	}
+	// Two fields writing the same target (or one writing a prefix of
+	// another's target) silently overwrite each other in field order.
+	for i := 0; i < len(allTargets); i++ {
+		for j := i + 1; j < len(allTargets); j++ {
+			a, b := allTargets[i], allTargets[j]
+			if a.target == b.target {
+				return nil, fmt.Errorf("mapping %q fields %q and %q both map target %q", spec.Name, a.field, b.field, a.target)
+			}
+			// A prefix target whose transform produces a scalar would be
+			// silently replaced by the longer target's object. Prefixes
+			// producing objects (codeable_concept/coding/reference/
+			// money_kes, or identity pass-through) merge legitimately and
+			// are guarded at runtime by setPathValue instead.
+			if (isPathPrefix(a.segs, b.segs) && producesScalar(a.transform)) || (isPathPrefix(b.segs, a.segs) && producesScalar(b.transform)) {
+				return nil, fmt.Errorf("mapping %q fields %q (%q) and %q (%q) conflict: one target is a prefix of the other", spec.Name, a.field, a.target, b.field, b.target)
+			}
 		}
 	}
 	if err := ValidateTransforms(&spec); err != nil {
 		return nil, err
 	}
 	return &spec, nil
+}
+
+// checkReservedTarget rejects targets that would overwrite the resourceType
+// or meta.profile the engine itself emits.
+func checkReservedTarget(mappingName, where string, segs []pathSegment) error {
+	if len(segs) == 0 {
+		return nil
+	}
+	switch segs[0].name {
+	case "resourceType":
+		return fmt.Errorf("mapping %q %s targets reserved element \"resourceType\"", mappingName, where)
+	case "meta":
+		return fmt.Errorf("mapping %q %s targets reserved element \"meta\" (the profile canonical is set by the engine)", mappingName, where)
+	}
+	return nil
+}
+
+// producesScalar reports whether a transform's output is a scalar value
+// (as opposed to a FHIR object such as a CodeableConcept).
+func producesScalar(transform string) bool {
+	switch transform {
+	case "lower", "upper", "trim", "date", "datetime", "kenya_phone", "split_name_given", "split_name_family":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPathPrefix(prefix, full []pathSegment) bool {
+	if len(prefix) >= len(full) {
+		return false
+	}
+	for i := range prefix {
+		if prefix[i] != full[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadMappingsDir loads all .yaml, .yml, and .json mapping files from a directory.

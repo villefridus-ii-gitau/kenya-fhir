@@ -171,6 +171,7 @@ func NewAdapter(cfg Config) (*FHIRAdapter, error) {
 	cfg.Version = profiles.NormalizeVersion(cfg.Version)
 	termReg := terminology.NewRegistry()
 	mapper := mapping.NewEngine(profReg, termReg)
+	mapper.SetDefaultGuide(desc.ID)
 	if cfg.PackageCache == "" {
 		cfg.PackageCache = os.Getenv("KENYA_FHIR_PACKAGE_CACHE")
 	}
@@ -349,14 +350,27 @@ func (a *FHIRAdapter) TransformInlineContext(ctx context.Context, raw []byte, re
 	return a.transformSpec(ctx, spec, record)
 }
 
+// effectiveSpecGuide returns the guide a spec actually uses: the spec's own
+// guide when it declares one, otherwise the adapter's configured guide.
+func (a *FHIRAdapter) effectiveSpecGuide(spec *mapping.MappingSpec) profiles.GuideID {
+	if spec != nil && strings.TrimSpace(string(spec.Guide)) != "" {
+		if a != nil && a.profiles != nil {
+			if desc, err := a.profiles.ResolveGuide(string(spec.Guide)); err == nil {
+				return desc.ID
+			}
+		}
+		return spec.Guide
+	}
+	if a == nil {
+		return profiles.GuideCore
+	}
+	return a.cfg.Guide
+}
+
 func (a *FHIRAdapter) validateMapping(ctx context.Context, spec *mapping.MappingSpec, resource map[string]any) validation.ValidationResult {
 	guide, version := a.cfg.Guide, a.cfg.Version
-	specGuide := spec.Guide
-	if specGuide == "" {
-		specGuide = profiles.GuideCore
-	}
-	if resolved, err := a.profiles.ResolveGuide(string(specGuide)); err != nil || resolved.ID != guide {
-		guide, version = specGuide, ""
+	if strings.TrimSpace(string(spec.Guide)) != "" && a.effectiveSpecGuide(spec) != guide {
+		guide, version = spec.Guide, ""
 	}
 	if spec.Version != "" {
 		version = spec.Version
@@ -714,7 +728,7 @@ func (a *FHIRAdapter) CheckGuideUpgrade(newProfile *profiles.ProfileDefinition) 
 
 	var impacts []UpgradeImpact
 	for _, spec := range a.mapper.ListSpecs() {
-		if spec.Guide == newProfile.Guide && (spec.Profile == newProfile.ID || strings.EqualFold(spec.Resource, newProfile.ResourceType)) {
+		if a.effectiveSpecGuide(spec) == newProfile.Guide && (spec.Profile == newProfile.ID || strings.EqualFold(spec.Resource, newProfile.ResourceType)) {
 			impacts = append(impacts, UpgradeImpact{
 				MappingName: spec.Name,
 				ProfileID:   newProfile.ID,

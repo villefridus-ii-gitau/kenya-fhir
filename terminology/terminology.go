@@ -56,6 +56,7 @@ type Registry struct {
 	valueSets   map[string]*ValueSet
 	conceptMaps map[string]*ConceptMap
 	expansions  *Expansions
+	seeded      bool
 }
 
 // NewRegistry returns a Registry preloaded with Kenya DHA and FHIR R4 core ValueSets and ConceptMaps.
@@ -64,11 +65,24 @@ func NewRegistry() *Registry {
 		valueSets:   make(map[string]*ValueSet),
 		conceptMaps: make(map[string]*ConceptMap),
 	}
-	r.seedDefaults()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureSeededLocked()
 	return r
 }
 
-func (r *Registry) seedDefaults() {
+// ensureSeededLocked seeds the published defaults on first use so the zero
+// value behaves like NewRegistry. The caller must hold the write lock.
+func (r *Registry) ensureSeededLocked() {
+	if r.seeded {
+		return
+	}
+	r.ensureMaps()
+	r.seedDefaultsLocked()
+	r.seeded = true
+}
+
+func (r *Registry) seedDefaultsLocked() {
 	r.registerValueSet("https://fhir.dha.go.ke/terminology/ValueSet/administrative-gender-vs", []Coding{
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "male", Display: "Male"},
 		{System: "http://hl7.org/fhir/administrative-gender", Code: "female", Display: "Female"},
@@ -143,7 +157,7 @@ func (r *Registry) seedDefaults() {
 	})
 
 	// Pre-register standard Kenya administrative gender ConceptMap (e.g. M/F -> male/female)
-	r.RegisterConceptMap("kenya-gender", "local", "https://fhir.dha.go.ke/terminology/CodeSystem/administrative-gender-cs", map[string]Coding{
+	r.registerConceptMap("kenya-gender", "local", "https://fhir.dha.go.ke/terminology/CodeSystem/administrative-gender-cs", map[string]Coding{
 		"M":       {System: "http://hl7.org/fhir/administrative-gender", Code: "male", Display: "Male"},
 		"F":       {System: "http://hl7.org/fhir/administrative-gender", Code: "female", Display: "Female"},
 		"MALE":    {System: "http://hl7.org/fhir/administrative-gender", Code: "male", Display: "Male"},
@@ -164,14 +178,14 @@ func (r *Registry) seedDefaults() {
 		"vision":        {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "vision", Display: "Vision"},
 		"oral":          {System: "http://terminology.hl7.org/CodeSystem/claim-type", Code: "oral", Display: "Oral"},
 	}
-	r.RegisterConceptMap("sha-claim-type", "local", "http://terminology.hl7.org/CodeSystem/claim-type", claims)
+	r.registerConceptMap("sha-claim-type", "local", "http://terminology.hl7.org/CodeSystem/claim-type", claims)
 	const eclaims = "https://fhir.dha.go.ke/terminology/CodeSystem/claim-type-cs"
 	local := make(map[string]Coding, len(claims))
 	for k, c := range claims {
 		c.System = eclaims
 		local[k] = c
 	}
-	r.RegisterConceptMap("eclaims-claim-type", "local", eclaims, local)
+	r.registerConceptMap("eclaims-claim-type", "local", eclaims, local)
 }
 
 // Expansions is an immutable snapshot of application-supplied ValueSets for
@@ -220,7 +234,7 @@ func (r *Registry) RegisterValueSet(url string, codings []Coding) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ensureMaps()
+	r.ensureSeededLocked()
 	r.registerValueSet(url, codings)
 	sets := make(map[string]map[[2]string]bool)
 	if r.expansions != nil {
@@ -250,8 +264,9 @@ func (r *Registry) ValidateCodeInValueSet(valueSetURL, code string) (valid bool,
 	if r == nil {
 		return true, false
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureSeededLocked()
 	cleanURL := strings.Split(valueSetURL, "|")[0]
 	vs, ok := r.valueSets[cleanURL]
 	if !ok {
@@ -272,7 +287,13 @@ func (r *Registry) RegisterConceptMap(name, sourceSystem, targetSystem string, e
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ensureMaps()
+	r.ensureSeededLocked()
+	r.registerConceptMap(name, sourceSystem, targetSystem, entries)
+}
+
+// registerConceptMap registers a ConceptMap. The caller must hold the write
+// lock and have ensured the maps exist.
+func (r *Registry) registerConceptMap(name, sourceSystem, targetSystem string, entries map[string]Coding) {
 	fwd := make(map[string]Coding, len(entries))
 	rev := make(map[string]string, len(entries))
 
@@ -304,8 +325,9 @@ func (r *Registry) Translate(mapName, localCode string) (Coding, error) {
 	if r == nil {
 		return Coding{}, fmt.Errorf("%w: terminology registry is not initialized; use NewRegistry", ErrUnmappedClinicalCode)
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureSeededLocked()
 	cm, ok := r.conceptMaps[mapName]
 	if !ok {
 		return Coding{}, fmt.Errorf("%w: ConceptMap %q is not registered%s",
@@ -328,8 +350,9 @@ func (r *Registry) ReverseTranslate(mapName, fhirCode string) (string, bool) {
 	if r == nil {
 		return "", false
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureSeededLocked()
 	cm, ok := r.conceptMaps[mapName]
 	if !ok {
 		return "", false

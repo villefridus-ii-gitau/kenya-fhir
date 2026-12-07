@@ -34,6 +34,19 @@ type Engine struct {
 	profiles    *profiles.Registry
 	terminology *terminology.Registry
 	specs       map[string]*MappingSpec
+	// guide is the fallback for specs that omit their own guide. Adapters
+	// set it to their configured guide; when unset it defaults to core.
+	guide profiles.GuideID
+}
+
+// SetDefaultGuide sets the guide used for specs that do not declare one.
+func (e *Engine) SetDefaultGuide(guide profiles.GuideID) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.guide = guide
 }
 
 // NewEngine creates a mapping Engine backed by profile and terminology registries.
@@ -177,7 +190,10 @@ func (e *Engine) resolveProfile(spec *MappingSpec) (profiles.MappingProfile, err
 	e.ensureRegistries()
 	e.mu.Unlock()
 	guide := spec.Guide
-	if guide == "" {
+	if strings.TrimSpace(string(guide)) == "" {
+		guide = e.guide
+	}
+	if strings.TrimSpace(string(guide)) == "" {
 		guide = profiles.GuideCore
 	}
 	profileTarget := spec.Profile
@@ -236,12 +252,13 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 	out := map[string]any{
 		"resourceType": resType,
 	}
-	if canonical := identity.CanonicalURL; canonical != "" {
+	effectiveCanonical := identity.CanonicalURL
+	if effectiveCanonical != "" {
 		if fixed := prof.DeclaredCanonical(resType + ".meta.profile"); fixed != "" {
-			canonical = fixed
+			effectiveCanonical = fixed
 		}
 		out["meta"] = map[string]any{
-			"profile": []any{canonical},
+			"profile": []any{effectiveCanonical},
 		}
 	}
 
@@ -251,6 +268,11 @@ func (e *Engine) Transform(spec *MappingSpec, source map[string]any) (map[string
 
 	// Apply safe mapping-level defaults in deterministic order
 	for _, path := range slices.Sorted(maps.Keys(spec.Defaults)) {
+		if path == "meta.profile[0]" && effectiveCanonical != "" {
+			if v, ok := spec.Defaults[path].(string); ok && v != effectiveCanonical && !strings.HasPrefix(v, effectiveCanonical+"|") {
+				return nil, fmt.Errorf("mapping %q default %q (%q) overrides the profile canonical %q; declare the profile instead", spec.Name, path, v, effectiveCanonical)
+			}
+		}
 		cloned, err := cloneValueErr(spec.Defaults[path], 0)
 		if err != nil {
 			return nil, fmt.Errorf("applying default %q: %w", path, err)
@@ -766,8 +788,14 @@ func parsePath(path string) ([]pathSegment, error) {
 		}
 		lb := strings.Index(part, "[")
 		if lb < 0 {
+			if !pathSegmentNamePattern.MatchString(part) {
+				return nil, fmt.Errorf("invalid element name %q in path %q", part, path)
+			}
 			segs = append(segs, pathSegment{name: part})
 			continue
+		}
+		if !pathSegmentNamePattern.MatchString(part[:lb]) {
+			return nil, fmt.Errorf("invalid element name %q in path %q", part[:lb], path)
 		}
 		rb := strings.Index(part, "]")
 		if lb == 0 || rb != len(part)-1 || rb <= lb+1 {
@@ -841,6 +869,9 @@ func setPathValue(root map[string]any, path string, val any, prof profiles.Mappi
 			}
 			next, ok := cur[seg.name].(map[string]any)
 			if !ok {
+				if existing, present := cur[seg.name]; present && existing != nil {
+					return fmt.Errorf("path %q conflicts with the scalar value already set at %q", path, seg.name)
+				}
 				next = make(map[string]any)
 				cur[seg.name] = next
 			}
@@ -890,6 +921,9 @@ func setPathValue(root map[string]any, path string, val any, prof profiles.Mappi
 
 		nextMap, ok := arr[targetIdx].(map[string]any)
 		if !ok {
+			if existing := arr[targetIdx]; existing != nil {
+				return fmt.Errorf("path %q conflicts with the scalar value already set at %q", path, seg.name)
+			}
 			nextMap = make(map[string]any)
 			arr[targetIdx] = nextMap
 		}
@@ -973,6 +1007,11 @@ func resolveSliceDiscriminator(prof profiles.MappingProfile, resType, fieldName,
 }
 
 var sliceNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+
+// pathSegmentNamePattern matches FHIR element names (camelCase identifiers
+// starting lowercase). Targets such as "Gender" or "birth date" can never be
+// FHIR elements and would otherwise be emitted verbatim into the resource.
+var pathSegmentNamePattern = regexp.MustCompile(`^[a-z][A-Za-z0-9]*$`)
 
 func cloneSpec(s *MappingSpec) *MappingSpec {
 	c := *s

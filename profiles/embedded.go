@@ -2,15 +2,42 @@ package profiles
 
 import (
 	"embed"
+	"fmt"
+	"strings"
 	"sync"
+
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 )
 
 //go:embed packages/*.tgz
 var packageFiles embed.FS
 
+// embeddedGuideAliases maps lower-cased guide IDs, package names and
+// aliases to the embedded archive file stem. It mirrors the descriptors in
+// loadEmbedded and exists so EmbeddedPackage can resolve aliases without
+// re-entering the registry constructor.
+var embeddedGuideAliases = map[string]GuideID{
+	"core": GuideCore, "ke.fhir.core": GuideCore, "kenya-core": GuideCore, "fhir.kenyacore": GuideCore,
+	"eclaims": GuideEClaims, "ke.fhir.eclaims": GuideEClaims, "fhir.kenyaclaimsig": GuideEClaims, "claims": GuideEClaims,
+	"kps": GuideKPS, "ke.fhir.patient-summary": GuideKPS, "ke.fhir.kps": GuideKPS, "patient-summary": GuideKPS,
+	"erx": GuideERx, "ke.fhir.eprescription": GuideERx, "ke.fhir.erx": GuideERx, "eprescription": GuideERx,
+	"ems": GuideEMS, "fhir.kenyaemergencyig": GuideEMS, "ke.fhir.ems": GuideEMS, "kenya-emergency": GuideEMS,
+	"nccp": GuideNCCP, "ke.fhir.nccp": GuideNCCP, "kenya-nccp": GuideNCCP, "nccp-oncology": GuideNCCP,
+}
+
 // EmbeddedPackage returns an independent copy of a published DHA archive.
+// The guide may be given as an ID, package name or alias (any casing).
 func EmbeddedPackage(guide GuideID) ([]byte, error) {
-	return packageFiles.ReadFile("packages/" + string(guide) + ".tgz")
+	key := strings.ToLower(strings.TrimSpace(string(guide)))
+	id, ok := embeddedGuideAliases[key]
+	if !ok {
+		candidates := make([]string, 0, len(embeddedGuideAliases))
+		for name := range embeddedGuideAliases {
+			candidates = append(candidates, name)
+		}
+		return nil, fmt.Errorf("unknown guide %q for embedded package%s", guide, suggest.Hint(key, candidates))
+	}
+	return packageFiles.ReadFile("packages/" + string(id) + ".tgz")
 }
 
 // loadEmbedded populates the Registry with verified metadata and core profile definitions
