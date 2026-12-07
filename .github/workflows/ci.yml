@@ -46,6 +46,7 @@ jobs:
         run: ./scripts/check-migrations.sh --self-test && ./scripts/check-migrations.sh .
       - run: go vet ./...
       - name: Check formatting
+        shell: bash
         run: test -z "$(gofmt -l .)"
       - if: '!matrix.cover'
         run: go test -p 2 ./...
