@@ -82,10 +82,37 @@
         .replace(/'/g, '&#39;');
     }
 
+    async function fetchJson(url, options) {
+      const res = await fetch(url, options);
+      let data;
+      try {
+        data = await res.json();
+      } catch (e) {
+        throw new Error(`Server returned a non-JSON response (HTTP ${res.status}) for ${url}`);
+      }
+      if (!res.ok) {
+        throw new Error(data && data.error ? String(data.error) : `Request failed (HTTP ${res.status}) for ${url}`);
+      }
+      return data;
+    }
+
+    function showError(preId, err) {
+      const el = document.getElementById(preId);
+      if (el) el.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+    }
+
     async function loadRoutes() {
-      const rRes = await fetch('/v1/routes').then(r => r.json());
-      const imported = rRes.imported || [];
       const container = document.getElementById('routesContainer');
+      const rSel = document.getElementById('routeSelect');
+      let rRes;
+      try {
+        rRes = await fetchJson('/v1/routes');
+      } catch (e) {
+        container.innerHTML = `<p style="font-size:0.8rem;color:#ef4444;margin-top:10px;">${escapeHtml(e.message)}</p>`;
+        rSel.innerHTML = '';
+        return;
+      }
+      const imported = Array.isArray(rRes.imported) ? rRes.imported : [];
       if (imported.length === 0) {
         container.innerHTML = '<p style="font-size:0.8rem;color:#94a3b8;margin-top:10px;">No domain routes imported yet. Click "Import All Predefined Routes".</p>';
       } else {
@@ -93,64 +120,105 @@
           imported.map(rt => `<tr><td><code>${escapeHtml(rt.id)}</code></td><td><code>${escapeHtml(rt.method)} ${escapeHtml(rt.path)}</code></td><td>${escapeHtml(rt.mapping || rt.profile)}</td></tr>`).join('') +
           '</tbody></table>';
       }
-      const rSel = document.getElementById('routeSelect');
       rSel.innerHTML = imported.map(rt => `<option value="${escapeHtml(rt.id)}">${escapeHtml(rt.id)} (${escapeHtml(rt.method)} ${escapeHtml(rt.path)})</option>`).join('');
     }
 
     async function importAllRoutes() {
-      await fetch('/v1/routes/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pack: 'all' })
-      });
+      try {
+        await fetchJson('/v1/routes/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pack: 'all' })
+        });
+      } catch (e) {
+        showError('routesContainer', e);
+        return;
+      }
       await loadRoutes();
     }
 
     async function init() {
-      const gRes = await fetch('/v1/guides').then(r => r.json());
       const guidesEl = document.getElementById('guides');
-      guidesEl.innerHTML = (gRes.guides || []).map(g => `
-        <div class="card">
-          <strong>${escapeHtml(g.title)}</strong>
-          <div style="margin:6px 0;">
-            <span class="badge ${g.status === 'active' ? 'active' : 'draft'}">${escapeHtml(g.status)} v${escapeHtml(g.version)}</span>
-            <span class="badge ci">${escapeHtml(g.build_maturity)}</span>
+      try {
+        const gRes = await fetchJson('/v1/guides');
+        const guides = Array.isArray(gRes.guides) ? gRes.guides : [];
+        guidesEl.innerHTML = guides.map(g => `
+          <div class="card">
+            <strong>${escapeHtml(g.title)}</strong>
+            <div style="margin:6px 0;">
+              <span class="badge ${g.status === 'active' ? 'active' : 'draft'}">${escapeHtml(g.status)} v${escapeHtml(g.version)}</span>
+              <span class="badge ci">${escapeHtml(g.build_maturity)}</span>
+            </div>
+            <div style="font-size:0.8rem;color:#94a3b8;">pkg: <code>${escapeHtml(g.package_name)}</code><br/>canonical: <code>${escapeHtml(g.canonical_url)}</code></div>
           </div>
-          <div style="font-size:0.8rem;color:#94a3b8;">pkg: <code>${escapeHtml(g.package_name)}</code><br/>canonical: <code>${escapeHtml(g.canonical_url)}</code></div>
-        </div>
-      `).join('');
+        `).join('') || '<p style="color:#94a3b8;">No guides returned by the server.</p>';
+      } catch (e) {
+        guidesEl.innerHTML = `<div class="card"><strong>Could not load guides</strong><div style="color:#ef4444;margin-top:6px;">${escapeHtml(e.message)}</div></div>`;
+      }
 
-      const mRes = await fetch('/v1/mappings').then(r => r.json());
       const sel = document.getElementById('mappingSelect');
-      sel.innerHTML = (mRes.mappings || []).map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.guide)}: ${escapeHtml(m.profile || m.resource)})</option>`).join('');
+      try {
+        const mRes = await fetchJson('/v1/mappings');
+        const mappings = Array.isArray(mRes.mappings) ? mRes.mappings : [];
+        sel.innerHTML = mappings.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.guide)}: ${escapeHtml(m.profile || m.resource)})</option>`).join('');
+      } catch (e) {
+        sel.innerHTML = `<option value="">${escapeHtml(e.message)}</option>`;
+      }
 
       await loadRoutes();
     }
 
+    function parseJson(text, what) {
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        throw new Error(`${what} is not valid JSON: ${e.message}`);
+      }
+    }
+
     async function runTransform() {
-      const mapping = document.getElementById('mappingSelect').value;
-      const record = JSON.parse(document.getElementById('sourceJson').value);
-      const res = await fetch('/v1/transform/to-fhir', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mapping, record })
-      }).then(r => r.json());
-      document.getElementById('outputPre').textContent = JSON.stringify(res, null, 2);
+      try {
+        const mapping = document.getElementById('mappingSelect').value;
+        if (!mapping) throw new Error('No mapping selected; register or load a mapping first.');
+        const record = parseJson(document.getElementById('sourceJson').value, 'Source record');
+        if (record === null || typeof record !== 'object' || Array.isArray(record)) {
+          throw new Error('Source record must be a JSON object.');
+        }
+        const res = await fetchJson('/v1/transform/to-fhir', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mapping, record })
+        });
+        document.getElementById('outputPre').textContent = JSON.stringify(res, null, 2);
+      } catch (e) {
+        showError('outputPre', e);
+      }
     }
 
     async function runVerify() {
-      const routeId = document.getElementById('routeSelect').value;
-      const records = JSON.parse(document.getElementById('verifyRecordsJson').value);
-      const suite = {
-        name: 'studio-verify',
-        cases: [{ name: routeId, route_id: routeId, records: records, expect: { status_code: 200, fhir_valid: true } }]
-      };
-      const res = await fetch('/v1/verify/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(suite)
-      }).then(r => r.json());
-      document.getElementById('verifyPre').textContent = JSON.stringify(res, null, 2);
+      try {
+        const routeId = document.getElementById('routeSelect').value;
+        if (!routeId) throw new Error('No route selected; import the predefined routes first.');
+        const records = parseJson(document.getElementById('verifyRecordsJson').value, 'Records');
+        if (!Array.isArray(records)) throw new Error('Records must be a JSON array.');
+        records.forEach((rec, i) => {
+          if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) {
+            throw new Error(`Record ${i} must be a JSON object.`);
+          }
+        });
+        const suite = {
+          name: 'studio-verify',
+          cases: [{ name: routeId, route_id: routeId, records: records, expect: { status_code: 200, fhir_valid: true } }]
+        };
+        const res = await fetchJson('/v1/verify/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(suite)
+        });
+        document.getElementById('verifyPre').textContent = JSON.stringify(res, null, 2);
+      } catch (e) {
+        showError('verifyPre', e);
+      }
     }
 
     init();
