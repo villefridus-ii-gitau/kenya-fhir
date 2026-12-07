@@ -69,6 +69,16 @@ resource: Patient
 		t.Errorf("fieldless mapping: got %v", err)
 	}
 
+	// An id_field-only mapping is legitimate: it derives the resource id.
+	if _, err := kenyafhir.ParseMapping([]byte(`
+name: p
+guide: core
+resource: Patient
+id_field: patient_id
+`)); err != nil {
+		t.Errorf("id_field-only mapping should parse: %v", err)
+	}
+
 	if _, err := kenyafhir.ParseMapping([]byte(`
 name: p
 guide: core

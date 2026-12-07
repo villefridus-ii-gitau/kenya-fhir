@@ -218,7 +218,8 @@ If you want to keep FHIR data your mapping does not use, set
 | `concept_map: kenya-gende` | Error naming the map and suggesting `kenya-gender`. |
 | A path such as `identifier[` | Parse error explaining the malformed bracket. |
 | Array index above 1023 or more than 64 path segments | Rejected with a size-limit error. |
-| `guide` missing | Defaults to `core`. |
+| `guide` missing | Uses the guide selected by your program (the adapter's guide, or `WithGuide`); `core` only when none is selected. It never silently overrides your selection. |
+| Misspelled key such as `targte:` or `guid:` | Parse error naming the key (with a suggestion). Mapping files decode strictly — unknown keys are never ignored. |
 | `resource` and `profile` both missing | Error: the mapping must specify one. |
 
 ---

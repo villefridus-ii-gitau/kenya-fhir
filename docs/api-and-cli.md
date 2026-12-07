@@ -38,7 +38,11 @@ The second command prints JSON with two top-level keys:
 
 `resource` is the transformed FHIR object. `validation` explains whether it
 passed the guide's rules. If you mistype `--guide coree`, the command stops with
-`did you mean "core"?` instead of silently using a different guide.
+`did you mean "core"?` instead of silently using a different guide. The same
+applies to subcommands (`validat`), flag names (`--gide`), and stray positional
+arguments: usage errors exit with code 2 and a suggestion. `to-fhir` prints its
+JSON result and then exits 2 when validation reports errors (with `--strict` it
+stops with an error and exit code 1 instead), matching `validate`.
 
 ### All commands at a glance
 

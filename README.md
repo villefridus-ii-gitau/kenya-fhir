@@ -205,6 +205,9 @@ inside the library; [DHA implementation guides](https://fhir.dha.go.ke/ig/core/)
 1. **Typos are handled for you.** If you write `coree` instead of `core`, the
    error says `did you mean "core"?`. The same applies to profile names, mapping
    names, route packs, transforms, ConceptMaps, exchange stages and CLI flags.
+   Mapping, route-pack and verification-suite files (and HTTP request bodies)
+   decode strictly: a misspelled key such as `targte:` or `guid:` is a named
+   error with a suggestion, never silently ignored.
 2. **Nothing clinical is guessed.** A local code that is not in an approved
    ConceptMap produces an error rather than an invented clinical meaning.
 3. **Draft guides are labelled.** eClaims, KPS and eRx are published as drafts;

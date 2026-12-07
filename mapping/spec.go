@@ -120,8 +120,8 @@ func ParseMapping(data []byte) (*MappingSpec, error) {
 	if spec.Resource == "" && spec.Profile == "" {
 		return nil, fmt.Errorf("mapping %q must specify 'resource' or 'profile'", spec.Name)
 	}
-	if len(spec.Fields) == 0 && len(spec.Defaults) == 0 {
-		return nil, fmt.Errorf("mapping %q defines no fields; add at least one field mapping or a default", spec.Name)
+	if len(spec.Fields) == 0 && len(spec.Defaults) == 0 && strings.TrimSpace(spec.IDField) == "" {
+		return nil, fmt.Errorf("mapping %q defines no fields; add at least one field mapping, a default, or an id_field", spec.Name)
 	}
 	for path := range spec.Defaults {
 		segs, err := parsePath(path)
