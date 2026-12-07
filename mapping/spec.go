@@ -6,9 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
-	"github.com/villefridus-ii-gitau/kenya-fhir/internal/jsonutil"
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/strictdecode"
 	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 )
 
@@ -35,10 +33,36 @@ type FieldMapping struct {
 	Required          bool         `yaml:"required,omitempty" json:"required,omitempty"`
 }
 
-// Rules normalizes FieldMapping into a slice of TargetRule entries.
+// Rules normalizes FieldMapping into a slice of TargetRule entries. When
+// Targets are given, attributes set at field level (transform, system,
+// concept_map, reference_resource, default, required) are inherited by any
+// rule that leaves them unset, so a field-level transform is never silently
+// dropped just because targets were itemized.
 func (f FieldMapping) Rules() []TargetRule {
 	if len(f.Targets) > 0 {
-		return f.Targets
+		rules := make([]TargetRule, len(f.Targets))
+		copy(rules, f.Targets)
+		for i := range rules {
+			if rules[i].Transform == "" {
+				rules[i].Transform = f.Transform
+			}
+			if rules[i].System == "" {
+				rules[i].System = f.System
+			}
+			if rules[i].ConceptMap == "" {
+				rules[i].ConceptMap = f.ConceptMap
+			}
+			if rules[i].ReferenceResource == "" {
+				rules[i].ReferenceResource = f.ReferenceResource
+			}
+			if rules[i].Default == nil {
+				rules[i].Default = f.Default
+			}
+			if !rules[i].Required {
+				rules[i].Required = f.Required
+			}
+		}
+		return rules
 	}
 	if f.Target != "" {
 		return []TargetRule{
@@ -69,16 +93,19 @@ type MappingSpec struct {
 	Fields           map[string]FieldMapping `yaml:"fields" json:"fields"`
 }
 
-// ParseMapping parses a MappingSpec from YAML or JSON bytes.
+// ParseMapping parses a MappingSpec from YAML or JSON bytes. Decoding is
+// strict: an unknown or misspelled key (for example "targte:" or "guid:")
+// is an error rather than being silently ignored, and a field that ends up
+// with no target is rejected instead of producing an empty resource.
 func ParseMapping(data []byte) (*MappingSpec, error) {
 	trimmed := strings.TrimSpace(string(data))
 	var spec MappingSpec
 	if strings.HasPrefix(trimmed, "{") {
-		if err := jsonutil.Unmarshal(data, &spec); err != nil {
+		if err := strictdecode.JSON(data, &spec); err != nil {
 			return nil, fmt.Errorf("parsing JSON mapping: %w", err)
 		}
 	} else {
-		if err := yaml.Unmarshal(data, &spec); err != nil {
+		if err := strictdecode.YAML(data, &spec); err != nil {
 			return nil, fmt.Errorf("parsing YAML mapping: %w", err)
 		}
 	}
@@ -91,16 +118,28 @@ func ParseMapping(data []byte) (*MappingSpec, error) {
 	if spec.Resource == "" && spec.Profile == "" {
 		return nil, fmt.Errorf("mapping %q must specify 'resource' or 'profile'", spec.Name)
 	}
+	if len(spec.Fields) == 0 && len(spec.Defaults) == 0 {
+		return nil, fmt.Errorf("mapping %q defines no fields; add at least one field mapping or a default", spec.Name)
+	}
 	for path := range spec.Defaults {
 		if _, err := parsePath(path); err != nil {
 			return nil, err
 		}
 	}
-	for _, field := range spec.Fields {
-		for _, rule := range field.Rules() {
+	for fieldName, field := range spec.Fields {
+		rules := field.Rules()
+		if len(rules) == 0 {
+			return nil, fmt.Errorf("mapping %q field %q specifies no target; use 'target' or 'targets'", spec.Name, fieldName)
+		}
+		seenTargets := make(map[string]bool, len(rules))
+		for _, rule := range rules {
 			if _, err := parsePath(rule.Target); err != nil {
 				return nil, err
 			}
+			if seenTargets[rule.Target] {
+				return nil, fmt.Errorf("mapping %q field %q maps target %q more than once", spec.Name, fieldName, rule.Target)
+			}
+			seenTargets[rule.Target] = true
 		}
 	}
 	if err := ValidateTransforms(&spec); err != nil {

@@ -5,7 +5,6 @@
 package routes
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,8 +12,7 @@ import (
 	"path"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
+	"github.com/villefridus-ii-gitau/kenya-fhir/internal/strictdecode"
 	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 	"github.com/villefridus-ii-gitau/kenya-fhir/profiles"
 )
@@ -76,11 +74,11 @@ func ParseRoutePack(data []byte) (*RoutePack, error) {
 	trimmed := strings.TrimSpace(string(data))
 	var pack RoutePack
 	if strings.HasPrefix(trimmed, "{") {
-		if err := json.Unmarshal(data, &pack); err != nil {
+		if err := strictdecode.JSON(data, &pack); err != nil {
 			return nil, fmt.Errorf("parsing JSON route pack: %w", err)
 		}
 	} else {
-		if err := yaml.Unmarshal(data, &pack); err != nil {
+		if err := strictdecode.YAML(data, &pack); err != nil {
 			return nil, fmt.Errorf("parsing YAML route pack: %w", err)
 		}
 	}
