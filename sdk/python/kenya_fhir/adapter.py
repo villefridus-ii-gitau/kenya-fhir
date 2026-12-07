@@ -1285,7 +1285,17 @@ class FHIRAdapter:
         if not isinstance(route_id_or_path, str):
             raise TypeError(f"route_id_or_path must be a string, got {type(route_id_or_path).__name__}")
         if self.engine_url:
-            path = PREDEFINED_ROUTES.get(route_id_or_path, route_id_or_path)
+            if route_id_or_path in PREDEFINED_ROUTES:
+                path = PREDEFINED_ROUTES[route_id_or_path]
+            elif route_id_or_path.startswith("/") or "/" in route_id_or_path:
+                path = route_id_or_path
+            else:
+                # A bare token that is not a known route ID is almost
+                # certainly a mistyped route ID, not a custom path.
+                raise KeyError(
+                    f"Unknown predefined route {route_id_or_path!r}"
+                    f"{_suggest(route_id_or_path, PREDEFINED_ROUTES)} (custom paths must start with '/')"
+                )
             if path != path.strip() or " " in path or "?" in path:
                 raise ValueError("Expected a route path relative to the engine URL (no whitespace or query string)")
             if not path.startswith("/"):

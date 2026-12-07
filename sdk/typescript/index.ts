@@ -488,13 +488,17 @@ export class KenyaFHIRClient {
       resolved = PREDEFINED_ROUTES[routeKey as PredefinedRouteID];
     } else if (routeKey.startsWith('/')) {
       resolved = routeKey;
-    } else {
-      const hint = didYouMean(routeKey, Object.keys(PREDEFINED_ROUTES));
-      if (hint) {
-        throw new Error(`Unknown predefined route ${JSON.stringify(routeIdOrPath)}${hint}`);
-      }
-      // Allow custom non-predefined paths (e.g. "v1/custom/route").
+    } else if (routeKey.includes('/')) {
+      // Explicit relative custom path (e.g. "v1/custom/route").
       resolved = `/${routeKey}`;
+    } else {
+      // A bare token that is not a known route ID is almost certainly a
+      // mistyped route ID, not a custom path: fail loudly instead of
+      // silently POSTing to /<token>.
+      const hint = didYouMean(routeKey, Object.keys(PREDEFINED_ROUTES));
+      throw new Error(
+        `Unknown predefined route ${JSON.stringify(routeIdOrPath)}${hint} (custom paths must start with '/')`,
+      );
     }
     return this.requestJson<T>(resolved, 'POST', payload);
   }

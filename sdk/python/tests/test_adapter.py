@@ -403,6 +403,42 @@ class TestPythonHardening(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.from_fhir("smuggled", {"resourceType": "Patient", "identifier": [{"value": "S1"}]})
 
+    def test_remote_call_route_bare_token_rejected(self):
+        seen_paths = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                seen_paths.append(self.path)
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                return
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            remote = FHIRAdapter(guide="core", engine_url=f"http://127.0.0.1:{srv.server_port}")
+            with self.assertRaises(KeyError) as ctx:
+                remote.call_route("totally-bogus-route", {})
+            self.assertIn("custom paths must start with '/'", str(ctx.exception))
+            # Explicit paths (relative or absolute) are still sent.
+            self.assertEqual(remote.call_route("v1/custom/route", {"x": 1}), {})
+            self.assertEqual(remote.call_route("/v1/custom/route", {"x": 1}), {})
+            self.assertEqual(remote.call_route("core.patient.to_fhir", {"x": 1}), {})
+            self.assertEqual(seen_paths[0], "/v1/custom/route")
+            self.assertEqual(seen_paths[2], "/v1/core/patients")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_load_mappings_reports_bad_files(self):
         import tempfile
 

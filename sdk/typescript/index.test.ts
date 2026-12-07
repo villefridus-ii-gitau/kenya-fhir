@@ -23,6 +23,11 @@ test('misused TypeScript SDK inputs are rejected with suggestions', async () => 
     () => client.callRoute('core.patient.to_fhirr', {}),
     /did you mean 'core.patient.to_fhir'/,
   );
+  // A far-miss bare token must not silently become a custom path.
+  await assert.rejects(
+    () => client.callRoute('totally-bogus-route', {}),
+    /Unknown predefined route.*custom paths must start with/,
+  );
 
   // Runtime type validation before anything is sent.
   await assert.rejects(() => client.toFHIR(123 as never, {}), /mapping must be a non-empty string/);
@@ -201,6 +206,10 @@ test('KenyaFHIRClient exercises all REST SDK methods and error handling', async 
     assert.equal(verifyReport.passed, true);
 
     await assert.rejects(() => client.exportStructureMap('missing'), /failed \(404\): not found/);
+
+    // Explicit relative custom paths are still sent (mock 404s them).
+    await assert.rejects(() => client.callRoute('v1/custom/route', {}), /failed \(404\)/);
+    await assert.rejects(() => client.callRoute('/v1/custom/route', {}), /failed \(404\)/);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
