@@ -144,6 +144,136 @@ DEFAULT_CONCEPT_MAPS["eclaims-claim-type"] = {
 }
 
 
+
+GUIDE_ALIASES: Dict[str, str] = {}
+for _gid, _meta in KENYA_GUIDE_METADATA.items():
+    GUIDE_ALIASES[_gid] = _gid
+    GUIDE_ALIASES[_meta["package"].lower()] = _gid
+for _alias, _gid in {
+    "kenya-core": "core", "fhir.kenyacore": "core",
+    "claims": "eclaims", "fhir.kenyaclaimsig": "eclaims",
+    "ke.fhir.kps": "kps", "patient-summary": "kps",
+    "ke.fhir.erx": "erx", "eprescription": "erx",
+    "ke.fhir.ems": "ems", "fhir.kenyaemergencyig": "ems", "kenya-emergency": "ems",
+    "kenya-nccp": "nccp", "nccp-oncology": "nccp",
+}.items():
+    GUIDE_ALIASES[_alias] = _gid
+
+KNOWN_TRANSFORMS = {
+    "", "identity", "date", "datetime", "lower", "upper", "trim",
+    "split_name_given", "split_name_family", "kenya_phone", "reference",
+    "codeable_concept", "coding", "money_kes",
+}
+
+SPEC_KEYS = {"name", "guide", "version", "resource", "profile", "id_field",
+             "preserve_unmapped", "defaults", "fields"}
+RULE_KEYS = {"target", "targets", "transform", "system", "concept_map",
+             "reference_resource", "default", "required"}
+CASE_KEYS = {"name", "route_id", "method", "path", "table", "filters",
+             "order_by", "limit", "records", "expect"}
+EXPECT_KEYS = {"status_code", "fhir_valid", "resource_type", "profile_url",
+               "required_paths", "equals", "contains", "expected_error_codes",
+               "round_trip", "reverse_route_id"}
+
+
+def _unknown_key(key: Any, known: Any, where: str) -> ValueError:
+    return ValueError(f"Unknown key {key!r} in {where}{_suggest(key, known)}")
+
+
+def _normalize_guide(value: Any, where: str = "guide") -> str:
+    """Return the canonical guide ID for a user-supplied spelling."""
+    if not isinstance(value, str):
+        raise TypeError(f"{where} must be a string, got {type(value).__name__}")
+    key = value.strip().lower()
+    if not key:
+        raise ValueError(f"{where} must not be empty (allowed: {', '.join(KENYA_GUIDE_METADATA)})")
+    resolved = GUIDE_ALIASES.get(key)
+    if resolved is None:
+        raise ValueError(
+            f"Unsupported Kenya DHA guide: {value!r}{_suggest(value, list(KENYA_GUIDE_METADATA) + list(GUIDE_ALIASES))}"
+        )
+    return resolved
+
+
+def _normalize_version(value: Any, guide: str) -> str:
+    """Validate/normalize a guide version against the installed one."""
+    if value is None:
+        return KENYA_GUIDE_METADATA[guide]["version"]
+    if not isinstance(value, str):
+        raise TypeError(f"version must be a string, got {type(value).__name__}")
+    cleaned = value.strip()
+    if cleaned[:1] in ("v", "V"):
+        cleaned = cleaned[1:].strip()
+    if not cleaned:
+        raise ValueError("version must not be empty")
+    installed = KENYA_GUIDE_METADATA[guide]["version"]
+    if cleaned != installed:
+        raise ValueError(f"guide {guide!r} has version {installed!r}, requested {value!r}")
+    return cleaned
+
+
+def _validate_rule(rule: Any, where: str) -> None:
+    if not isinstance(rule, dict):
+        raise TypeError(f"{where} must be a dict, got {type(rule).__name__}")
+    for key in rule:
+        if key not in RULE_KEYS:
+            raise _unknown_key(key, RULE_KEYS, where)
+    transform = rule.get("transform")
+    if transform is not None and transform != "" and transform not in KNOWN_TRANSFORMS:
+        raise ValueError(f"Unknown transform {transform!r} in {where}{_suggest(transform, KNOWN_TRANSFORMS)}")
+    if "target" in rule and (not isinstance(rule["target"], str) or not rule["target"].strip()):
+        raise ValueError(f"{where} target must be a non-empty string")
+
+
+def _validate_spec(spec: Any, where: str = "mapping spec") -> Dict[str, Any]:
+    """Validate a mapping spec's shape, rejecting misspelled keys loudly."""
+    if not isinstance(spec, dict):
+        raise ValueError(f"{where} must be a dict, got {type(spec).__name__}")
+    for key in spec:
+        if key not in SPEC_KEYS:
+            raise _unknown_key(key, SPEC_KEYS, where)
+    name = spec.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{where} must include a non-empty string 'name'")
+    for field in ("guide", "version", "resource", "profile", "id_field"):
+        if spec.get(field) is not None and not isinstance(spec[field], str):
+            raise TypeError(f"{where} {field!r} must be a string, got {type(spec[field]).__name__}")
+    if "defaults" in spec and not isinstance(spec["defaults"], dict):
+        raise TypeError(f"{where} 'defaults' must be a dict")
+    fields = spec.get("fields") or {}
+    if not isinstance(fields, dict):
+        raise TypeError(f"{where} 'fields' must be a dict")
+    for field_name, cfg in fields.items():
+        if not isinstance(field_name, str) or not field_name.strip():
+            raise ValueError(f"{where} has a field with an empty name")
+        fwhere = f"{where} field {field_name!r}"
+        if not isinstance(cfg, dict):
+            raise TypeError(f"{fwhere} must be a dict, got {type(cfg).__name__}")
+        for key in cfg:
+            if key not in RULE_KEYS:
+                raise _unknown_key(key, RULE_KEYS, fwhere)
+        if "targets" in cfg:
+            targets = cfg["targets"]
+            if not isinstance(targets, list) or not targets:
+                raise ValueError(f"{fwhere} 'targets' must be a non-empty list")
+            for rule in targets:
+                _validate_rule(rule, fwhere)
+                if "target" not in rule:
+                    raise ValueError(f"{fwhere} rule is missing required 'target'")
+        elif "target" in cfg:
+            _validate_rule(cfg, fwhere)
+        else:
+            raise ValueError(f"{fwhere} specifies no target; use 'target' or 'targets'")
+    return spec
+
+
+def _scalar_str(val: Any, transform: str = "") -> str:
+    if isinstance(val, (dict, list, set, tuple)):
+        label = f"transform {transform!r}" if transform else "value"
+        raise ValueError(f"{label} requires a scalar value, got {type(val).__name__}")
+    return str(val)
+
+
 def _suggest(value: Any, candidates: Any) -> str:
     """Return a 'did you mean' suffix for a mistyped identifier, or ''."""
     if not isinstance(value, str) or not value.strip():
@@ -154,6 +284,31 @@ def _suggest(value: Any, candidates: Any) -> str:
     if not matches:
         return ""
     return f" (did you mean {lowered[matches[0]]!r}?)"
+
+
+def _issues_from(raw: Any) -> Tuple[List[str], List[str]]:
+    """Split a validator report's issues into errors/warnings, tolerating
+    severity casing and malformed entries instead of crashing or dropping
+    them silently."""
+    if not isinstance(raw, dict):
+        raise RuntimeError("validator response is not an object")
+    issues = raw.get("issues") or []
+    if not isinstance(issues, list):
+        raise RuntimeError("validator response 'issues' is not a list")
+    errors: List[str] = []
+    warnings: List[str] = []
+    for issue in issues:
+        if isinstance(issue, dict):
+            severity = str(issue.get("severity", "error")).strip().lower()
+            message = str(issue.get("message", ""))
+        else:
+            severity = "error"
+            message = str(issue)
+        if severity in {"warning", "warn", "information", "info", "informational"}:
+            warnings.append(message)
+        else:
+            errors.append(message)
+    return errors, warnings
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -253,6 +408,8 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
             k, v = line.split(":", 1)
             k = k.strip()
             v = v.strip()
+            if k in parent:
+                raise ValueError(f"duplicate key {k!r} in mapping YAML")
             if v == "":
                 next_is_list = False
                 if i + 1 < len(lines):
@@ -270,6 +427,8 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
 def _coerce_scalar(v: str) -> Any:
     if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
         return v[1:-1]
+    if v.lower() in {"null", "~"}:
+        return None
     if v.lower() == "true":
         return True
     if v.lower() == "false":
@@ -422,7 +581,10 @@ def _normalize_date(raw: str) -> str:
         datetime.strptime(s, "%Y-%m")
         return s
     if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
-        date.fromisoformat(s)
+        try:
+            date.fromisoformat(s)
+        except ValueError as exc:
+            raise ValueError(f"Invalid FHIR date: {raw!r}") from exc
         return s
     for fmt in ("%d/%m/%Y", "%Y/%m/%d"):
         try:
@@ -448,6 +610,26 @@ def _normalize_datetime(raw: str) -> str:
         return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except ValueError as exc:
         raise ValueError(f"Invalid FHIR dateTime: {raw!r}") from exc
+
+
+def _money_value(val: Any) -> Any:
+    if isinstance(val, bool):
+        raise ValueError("money_kes requires a numeric value, got bool")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        if val != val or val in (float("inf"), float("-inf")):
+            raise ValueError(f"money_kes requires a finite value, got {val!r}")
+        return val
+    if isinstance(val, str):
+        text = val.strip()
+        if re.fullmatch(r"-?\d+", text):
+            return int(text)
+        number = float(text)  # ValueError propagates with context below
+        if number != number or number in (float("inf"), float("-inf")):
+            raise ValueError(f"money_kes requires a finite value, got {val!r}")
+        return number
+    raise TypeError(f"money_kes requires a numeric value, got {type(val).__name__}")
 
 
 def _normalize_kenya_phone(raw: str) -> str:
@@ -495,18 +677,27 @@ class FHIRAdapter:
             api_token: Bearer token for an authenticated remote engine.
             validation_timeout: Seconds to wait for a response from the local validator.
         """
-        if not isinstance(guide, str) or guide not in KENYA_GUIDE_METADATA:
-            raise ValueError(
-                f"Unsupported Kenya DHA guide: {guide!r}"
-                f"{_suggest(guide, KENYA_GUIDE_METADATA)}"
-            )
-        if mappings is not None and not os.path.isdir(mappings):
-            raise ValueError(f"Mappings directory does not exist or is not a directory: {mappings!r}")
+        guide = _normalize_guide(guide)
+        if mappings is not None:
+            if not isinstance(mappings, (str, os.PathLike)):
+                raise TypeError(f"mappings must be a path string, got {type(mappings).__name__}")
+            mappings = os.fspath(mappings)
+            if not os.path.isdir(mappings):
+                raise ValueError(f"Mappings directory does not exist or is not a directory: {mappings!r}")
+        if isinstance(validation_timeout, bool) or not isinstance(validation_timeout, (int, float)):
+            raise TypeError("validation_timeout must be a number of seconds")
         if not 0 < validation_timeout <= threading.TIMEOUT_MAX:
             raise ValueError("validation_timeout must be a positive, finite timeout")
+        if not isinstance(strict, bool):
+            raise TypeError(f"strict must be a bool, got {type(strict).__name__}")
+        if api_token is not None and not isinstance(api_token, str):
+            raise TypeError(f"api_token must be a string, got {type(api_token).__name__}")
+        if engine_url is not None and not isinstance(engine_url, str):
+            raise TypeError(f"engine_url must be a string, got {type(engine_url).__name__}")
         self.guide = guide
-        self.version = version or KENYA_GUIDE_METADATA[guide]["version"]
+        self.version = _normalize_version(version, guide)
         self.strict = strict
+        self._closed = False
         self.engine_url = engine_url.rstrip("/") if engine_url else None
         parsed = urllib.parse.urlsplit(self.engine_url or "")
         if self.engine_url:
@@ -515,10 +706,17 @@ class FHIRAdapter:
                 local = ipaddress.ip_address(host or "").is_loopback
             except ValueError:
                 local = host == "localhost"
-            if not host or parsed.username is not None or "?" in self.engine_url or "#" in self.engine_url or not (
-                parsed.scheme == "https" or (local and parsed.scheme == "http")
+            path_segments = [seg for seg in urllib.parse.unquote(parsed.path).split("/")]
+            if (
+                not host
+                or parsed.username is not None
+                or "?" in self.engine_url
+                or "#" in self.engine_url
+                or any(seg in {".", ".."} for seg in path_segments)
+                or parsed.path.startswith("//")
+                or not (parsed.scheme == "https" or (local and parsed.scheme == "http"))
             ):
-                raise ValueError("The engine URL requires HTTPS outside loopback")
+                raise ValueError("The engine URL requires HTTPS outside loopback, without credentials, query, fragment, or dot segments")
         handlers: List[urllib.request.BaseHandler] = [_NoRedirect()]
         if parsed.scheme == "http":
             handlers.append(urllib.request.ProxyHandler({}))
@@ -535,18 +733,48 @@ class FHIRAdapter:
         if mappings and os.path.isdir(mappings):
             self.load_mappings(mappings)
 
-    def load_mappings(self, directory: str) -> None:
-        """Load all ``.yaml``, ``.yml``, and ``.json`` mapping specs from ``directory``."""
-        for path in sorted(Path(directory).iterdir()):
-            if path.suffix.lower() in {".yaml", ".yml", ".json"}:
-                spec = _parse_simple_yaml(path.read_text(encoding="utf-8"))
-                if "name" in spec:
-                    self.specs[spec["name"]] = spec
+    def load_mappings(self, directory: Any) -> None:
+        """Load all ``.yaml``, ``.yml``, and ``.json`` mapping specs from ``directory``.
+
+        Every mapping file must parse to a spec with a name; unreadable
+        files, non-mapping documents and duplicate names are errors
+        naming the file instead of being silently skipped or overwritten.
+        """
+        if not isinstance(directory, (str, os.PathLike)):
+            raise TypeError(f"mappings directory must be a path, got {type(directory).__name__}")
+        root = Path(directory)
+        if not root.is_dir():
+            raise ValueError(f"Mappings directory does not exist or is not a directory: {directory!r}")
+        seen: Dict[str, Path] = {}
+        for path in sorted(root.iterdir()):
+            if path.suffix.lower() not in {".yaml", ".yml", ".json"}:
+                continue
+            if not path.is_file():
+                raise ValueError(f"mapping entry {path} is not a regular file")
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ValueError(f"reading mapping file {path}: {exc}") from exc
+            spec = _parse_simple_yaml(text)
+            if not isinstance(spec, dict):
+                raise ValueError(f"{path}: mapping file must contain a mapping object")
+            if not isinstance(spec.get("name"), str) or not spec["name"].strip():
+                raise ValueError(f"{path}: mapping spec is missing required 'name'")
+            _validate_spec(spec, where=f"{path} mapping {spec['name']!r}")
+            if spec["name"] in seen:
+                raise ValueError(
+                    f"duplicate mapping name {spec['name']!r} in {seen[spec['name']]} and {path}"
+                )
+            seen[spec["name"]] = path
+            self.specs[spec["name"]] = spec
 
     def register_mapping(self, spec: Dict[str, Any]) -> None:
-        """Register an in-memory mapping specification dictionary by its ``name``."""
-        if not isinstance(spec, dict) or not spec.get("name"):
-            raise ValueError("Mapping spec must be a dictionary including a non-empty 'name'")
+        """Register an in-memory mapping specification dictionary by its ``name``.
+
+        The spec is validated eagerly: unknown keys, targetless fields
+        and unknown transforms raise here rather than at transform time.
+        """
+        _validate_spec(spec)
         self.specs[spec["name"]] = copy.deepcopy(spec)
 
     def register_concept_map(self, name: str, entries: Dict[str, Dict[str, str]]) -> None:
@@ -556,17 +784,36 @@ class FHIRAdapter:
             name: ConceptMap identifier referenced by ``concept_map`` in mapping rules.
             entries: Mapping from local code string to ``{"system": ..., "code": ..., "display": ...}``.
         """
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("ConceptMap name must be a non-empty string")
+        if not isinstance(entries, dict):
+            raise TypeError(f"ConceptMap entries must be a dict, got {type(entries).__name__}")
+        for local_code, coding in entries.items():
+            if not isinstance(local_code, str):
+                raise TypeError(f"ConceptMap {name!r} local codes must be strings, got {type(local_code).__name__}")
+            if not isinstance(coding, dict) or not isinstance(coding.get("code"), str):
+                raise ValueError(f"ConceptMap {name!r} entry {local_code!r} must be a dict with a string 'code'")
+            for field in ("system", "display"):
+                if coding.get(field) is not None and not isinstance(coding[field], str):
+                    raise TypeError(f"ConceptMap {name!r} entry {local_code!r} {field!r} must be a string")
         self.concept_maps[name] = copy.deepcopy(entries)
 
     def to_fhir(self, mapping_name: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """Transform an application dictionary into a Kenya-profiled FHIR R4 resource."""
+        if not isinstance(mapping_name, str):
+            raise TypeError(f"mapping_name must be a string, got {type(mapping_name).__name__}")
+        if not isinstance(data, dict):
+            raise TypeError(f"data must be a dict, got {type(data).__name__}")
         if self.engine_url:
             result = self._post_json(
                 f"{self.engine_url}/v1/transform/to-fhir",
                 {"mapping": mapping_name, "record": data},
             )
-            if self.strict and result.get("validation", {}).get("valid") is not True:
+            validation = result.get("validation") if isinstance(result, dict) else None
+            if self.strict and not (isinstance(validation, dict) and validation.get("valid") is True):
                 raise ValueError("Resource failed Kenya FHIR profile validation")
+            if not isinstance(result, dict) or "resource" not in result:
+                raise RuntimeError("engine response to to-fhir is missing 'resource'")
             return result["resource"]
 
         if mapping_name not in self.specs:
@@ -575,21 +822,27 @@ class FHIRAdapter:
             )
 
         spec = self.specs[mapping_name]
-        guide = spec.get("guide") or self.guide
-        if guide not in KENYA_GUIDE_METADATA:
-            raise ValueError(
-                f"Unknown guide {guide!r} in mapping {mapping_name!r}"
-                f"{_suggest(guide, KENYA_GUIDE_METADATA)}"
-            )
+        raw_guide = spec.get("guide")
+        guide = self.guide if raw_guide is None else _normalize_guide(
+            raw_guide, where=f"guide in mapping {mapping_name!r}"
+        )
         guide_meta = KENYA_GUIDE_METADATA[guide]
         resource_type = spec.get("resource", "Patient")
+        if not isinstance(resource_type, str) or not resource_type.strip():
+            raise ValueError(f"mapping {mapping_name!r} resource must be a non-empty string")
+        resource_type = resource_type.strip()
+        if resource_type[:1].islower():
+            resource_type = resource_type[:1].upper() + resource_type[1:]
         profile_id = spec.get("profile")
+        if profile_id is not None and not isinstance(profile_id, str):
+            raise TypeError(f"mapping {mapping_name!r} profile must be a string")
 
         out: Dict[str, Any] = {"resourceType": resource_type}
         if profile_id:
+            lowered = profile_id.lower()
             profile_url = (
                 profile_id
-                if profile_id.startswith("http")
+                if lowered.startswith("http://") or lowered.startswith("https://")
                 else f"{guide_meta['canonical']}/StructureDefinition/{profile_id}"
             )
             out["meta"] = {"profile": [profile_url]}
@@ -631,11 +884,18 @@ class FHIRAdapter:
 
     def from_fhir(self, mapping_name: str, resource: Dict[str, Any]) -> Dict[str, Any]:
         """Reverse-map an incoming FHIR R4 resource into an application dictionary."""
+        if not isinstance(mapping_name, str):
+            raise TypeError(f"mapping_name must be a string, got {type(mapping_name).__name__}")
+        if not isinstance(resource, dict):
+            raise TypeError(f"resource must be a dict, got {type(resource).__name__}")
         if self.engine_url:
-            return self._post_json(
+            result = self._post_json(
                 f"{self.engine_url}/v1/transform/from-fhir",
                 {"mapping": mapping_name, "resource": resource, "strict": self.strict},
-            )["data"]
+            )
+            if not isinstance(result, dict) or "data" not in result:
+                raise RuntimeError("engine response to from-fhir is missing 'data'")
+            return result["data"]
 
         if mapping_name not in self.specs:
             raise KeyError(
@@ -689,25 +949,33 @@ class FHIRAdapter:
         version: Optional[str] = None,
     ) -> ValidationResult:
         """Validate a FHIR R4 resource or Bundle against the configured Kenya DHA guide."""
-        target = guide or self.guide
-        if not isinstance(target, str) or target not in KENYA_GUIDE_METADATA:
-            raise ValueError(
-                f"Unknown guide {target!r}{_suggest(target, KENYA_GUIDE_METADATA)}"
-            )
-        version = version or (self.version if target == self.guide else KENYA_GUIDE_METADATA[target]["version"])
-        payload = {"guide": target, "version": version, "profile": profile or "", "resource": resource}
+        if not isinstance(resource, dict):
+            raise TypeError(f"resource must be a dict, got {type(resource).__name__}")
+        if profile is not None and not isinstance(profile, str):
+            raise TypeError(f"profile must be a string, got {type(profile).__name__}")
+        target = self.guide if guide is None else _normalize_guide(guide)
+        if version is None:
+            resolved_version = self.version if target == self.guide else KENYA_GUIDE_METADATA[target]["version"]
+        else:
+            resolved_version = _normalize_version(version, target)
+        payload = {"guide": target, "version": resolved_version, "profile": profile or "", "resource": resource}
         raw = self._post_json(f"{self.engine_url}/v1/validate", payload) if self.engine_url else self._validate_local(payload)
-        issues = raw.get("issues") or []
+        errors, warnings = _issues_from(raw)
         return ValidationResult(
             valid=raw.get("valid") is True, guide=raw.get("guide", target),
-            version=raw.get("guide_version", version), status=raw.get("guide_status", ""),
+            version=raw.get("guide_version", resolved_version), status=raw.get("guide_status", ""),
             dependency_mode=raw.get("dependency_mode", ""),
-            errors=[i["message"] for i in issues if i["severity"] in {"error", "fatal"}],
-            warnings=[i["message"] for i in issues if i["severity"] in {"warning", "information"}],
+            errors=errors,
+            warnings=warnings,
         )
 
     def _validate_local(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        line = json.dumps(payload, allow_nan=False).encode() + b"\n"
+        if self._closed:
+            raise RuntimeError("FHIRAdapter is closed; create a new adapter or do not call close() until finished")
+        try:
+            line = json.dumps(payload, allow_nan=False).encode() + b"\n"
+        except RecursionError as exc:
+            raise ValueError("validation payload exceeds maximum nesting depth") from exc
         if len(line) > 4 << 20:
             raise ValueError("Validation request exceeds 4 MiB")
         with self._lock:
@@ -716,8 +984,8 @@ class FHIRAdapter:
                 binary = os.environ.get("KENYA_FHIR_CLI") or "kenya-fhir"
                 try:
                     self._validator = subprocess.Popen([binary, "validate-stream"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-                except FileNotFoundError as exc:
-                    raise RuntimeError("Install the kenya-fhir CLI or configure engine_url for local profile validation") from exc
+                except OSError as exc:
+                    raise RuntimeError(f"could not start local validator CLI {binary!r}: {exc}") from exc
                 self._cleanup = weakref.finalize(self, _stop_validator, self._validator)
 
             process = self._validator
@@ -760,17 +1028,37 @@ class FHIRAdapter:
         self._validator = None
 
     def close(self) -> None:
-        """Release the local validator process and its compiled profiles."""
+        """Release the local validator process and its compiled profiles.
+
+        The adapter is unusable afterwards (validate raises RuntimeError
+        instead of silently respawning a validator).
+        """
         with self._lock:
+            self._closed = True
             self._reset_validator()
 
+    def __enter__(self) -> "FHIRAdapter":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
     def _forward_transform(self, val: Any, transform: str, rule: Dict[str, Any]) -> Any:
+        if transform is None:
+            transform = ""
+        if not isinstance(transform, str):
+            raise TypeError(f"transform must be a string, got {type(transform).__name__}")
         cmap_name = rule.get("concept_map")
         if cmap_name:
+            if transform not in {"", "identity", "codeable_concept", "coding"}:
+                raise ValueError(
+                    f"Unknown transform {transform!r} with concept_map {cmap_name!r}"
+                    f"{_suggest(transform, KNOWN_TRANSFORMS)}"
+                )
             cmap = self.concept_maps.get(cmap_name)
             if cmap is None:
                 raise ValueError(f"Unmapped local clinical code: ConceptMap {cmap_name!r} is not registered")
-            key = str(val)
+            key = _scalar_str(val, transform)
             if key not in cmap:
                 raise ValueError(f"Unmapped local clinical code {key!r} in ConceptMap {cmap_name!r}")
             coding = cmap[key]
@@ -781,52 +1069,70 @@ class FHIRAdapter:
             return coding["code"]
 
         if transform in {"", "identity"}:
-            ref_res = rule.get("reference_resource")
-            if ref_res:
-                s = str(val).strip()
-                return {"reference": s if ("/" in s or s.startswith("urn:uuid:")) else f"{ref_res}/{s}"}
+            if rule.get("reference_resource"):
+                return self._make_reference(rule, val)
             return val
         if transform == "date":
-            return _normalize_date(str(val))
+            return _normalize_date(_scalar_str(val, transform))
         if transform == "datetime":
-            return _normalize_datetime(str(val))
+            return _normalize_datetime(_scalar_str(val, transform))
         if transform == "lower":
-            return str(val).strip().lower()
+            return _scalar_str(val, transform).strip().lower()
         if transform == "upper":
-            return str(val).strip().upper()
+            return _scalar_str(val, transform).strip().upper()
         if transform == "trim":
-            return str(val).strip()
+            return _scalar_str(val, transform).strip()
         if transform == "kenya_phone":
-            return _normalize_kenya_phone(str(val))
+            return _normalize_kenya_phone(_scalar_str(val, transform))
         if transform == "split_name_given":
-            parts = str(val).split()
+            parts = _scalar_str(val, transform).split()
             return parts[:-1] if len(parts) > 1 else parts
         if transform == "split_name_family":
-            parts = str(val).split()
+            parts = _scalar_str(val, transform).split()
             return parts[-1] if parts else ""
         if transform == "reference":
-            res = rule.get("reference_resource", "")
-            s = str(val).strip()
-            return {"reference": s if ("/" in s or s.startswith("urn:uuid:") or not res) else f"{res}/{s}"}
+            return self._make_reference(rule, val)
         if transform == "codeable_concept":
-            s = str(val)
+            s = _scalar_str(val, transform)
             coding: Dict[str, Any] = {"code": s}
             if rule.get("system"):
                 coding["system"] = rule["system"]
             return {"coding": [coding], "text": s}
         if transform == "coding":
-            s = str(val)
+            s = _scalar_str(val, transform)
             coding = {"code": s}
             if rule.get("system"):
                 coding["system"] = rule["system"]
             return coding
         if transform == "money_kes":
-            return {"value": float(val), "currency": "KES"}
-        raise ValueError(f"Unknown transform {transform!r}")
+            return {"value": _money_value(val), "currency": "KES"}
+        raise ValueError(f"Unknown transform {transform!r}{_suggest(transform, KNOWN_TRANSFORMS)}")
+
+    def _make_reference(self, rule: Dict[str, Any], val: Any) -> Dict[str, Any]:
+        s = _scalar_str(val, "reference").strip()
+        if not s:
+            raise ValueError("empty reference value")
+        if "\\" in s or any(seg in {".", ".."} for seg in s.split("/")):
+            raise ValueError(f"invalid reference {s!r}")
+        res = str(rule.get("reference_resource") or "").strip()
+        if res[:1].islower():
+            res = res[:1].upper() + res[1:]
+        if "/" in s or s.startswith("urn:uuid:") or not res:
+            return {"reference": s}
+        return {"reference": f"{res}/{s}"}
 
     def _reverse_transform(self, val: Any, transform: str, rule: Dict[str, Any]) -> Any:
+        if transform is None:
+            transform = ""
+        if not isinstance(transform, str):
+            raise TypeError(f"transform must be a string, got {type(transform).__name__}")
         cmap_name = rule.get("concept_map")
         if cmap_name:
+            if transform not in {"", "identity", "codeable_concept", "coding"}:
+                raise ValueError(
+                    f"Unknown transform {transform!r} with concept_map {cmap_name!r}"
+                    f"{_suggest(transform, KNOWN_TRANSFORMS)}"
+                )
             code = _extract_code(val)
             cmap = self.concept_maps.get(cmap_name) or {}
             # Deterministic preference: exact code match first, then sorted local keys
@@ -837,11 +1143,19 @@ class FHIRAdapter:
                     return local_code
             return code
 
+        if transform not in KNOWN_TRANSFORMS:
+            raise ValueError(f"Unknown transform {transform!r}{_suggest(transform, KNOWN_TRANSFORMS)}")
         if transform == "split_name_given" and isinstance(val, list):
             return " ".join(str(x) for x in val)
-        if (transform == "reference" or rule.get("reference_resource")) and isinstance(val, dict):
-            ref = str(val.get("reference", ""))
-            return ref.split("/")[-1] if "/" in ref else ref
+        if transform == "reference" or rule.get("reference_resource"):
+            if isinstance(val, dict):
+                if "reference" not in val:
+                    raise ValueError("reference value is missing the 'reference' field")
+                ref = str(val["reference"])
+                return ref.split("/")[-1] if "/" in ref else ref
+            if isinstance(val, str):
+                return val.split("/")[-1] if "/" in val else val
+            return val
         if transform in {"codeable_concept", "coding"}:
             return _extract_code(val)
         if transform == "money_kes" and isinstance(val, dict):
@@ -849,7 +1163,11 @@ class FHIRAdapter:
         return val
 
     def _post_json(self, url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        return self._request_json(url, json.dumps(payload, allow_nan=False).encode())
+        try:
+            encoded = json.dumps(payload, allow_nan=False).encode()
+        except RecursionError as exc:
+            raise ValueError("payload exceeds maximum nesting depth") from exc
+        return self._request_json(url, encoded)
 
     def _get_json(self, url: str) -> Dict[str, Any]:
         return self._request_json(url, None)
@@ -865,37 +1183,64 @@ class FHIRAdapter:
             body = resp.read((8 << 20) + 1)
         if len(body) > 8 << 20:
             raise ValueError("Engine response exceeds 8 MiB")
-        return json.loads(body)
+        try:
+            parsed = json.loads(body)
+        except ValueError as exc:
+            raise RuntimeError(f"engine returned an invalid JSON response: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise RuntimeError("engine returned a non-object JSON response")
+        return parsed
 
     def list_routes(self) -> Dict[str, Any]:
         """Return built-in and predefined routes (from remote engine or local catalog)."""
         if self.engine_url:
             return self._get_json(f"{self.engine_url}/v1/routes")
         return {
-            "predefined": PREDEFINED_ROUTES,
+            "predefined": dict(PREDEFINED_ROUTES),
             "routes": [
-                {"id": rid, **meta} for rid, meta in sorted(PREDEFINED_ROUTE_SPECS.items())
+                {"id": rid, **copy.deepcopy(meta)} for rid, meta in sorted(PREDEFINED_ROUTE_SPECS.items())
             ],
         }
 
     def import_routes(self, pack: str = "all") -> Dict[str, Any]:
         """Import a predefined route pack on the remote Go engine (no-op in standalone mode)."""
-        valid_packs = set(KENYA_GUIDE_METADATA) | {"all"}
-        if not isinstance(pack, str) or pack not in valid_packs:
+        valid_packs = set(KENYA_GUIDE_METADATA) | {"all", "none"}
+        if not isinstance(pack, str):
+            raise TypeError(f"pack must be a string, got {type(pack).__name__}")
+        cleaned = pack.strip().lower()
+        if cleaned not in valid_packs:
             raise ValueError(f"Unknown predefined route pack {pack!r}{_suggest(pack, valid_packs)}")
         if not self.engine_url:
-            return {"imported": list(PREDEFINED_ROUTE_SPECS.values())}
-        return self._post_json(f"{self.engine_url}/v1/routes/import", {"pack": pack})
+            if cleaned == "none":
+                return {"imported": []}
+            if cleaned == "all":
+                return {"imported": copy.deepcopy(list(PREDEFINED_ROUTE_SPECS.values()))}
+            return {
+                "imported": [
+                    copy.deepcopy(meta)
+                    for meta in PREDEFINED_ROUTE_SPECS.values()
+                    if meta.get("guide") == cleaned
+                ]
+            }
+        return self._post_json(f"{self.engine_url}/v1/routes/import", {"pack": cleaned})
 
     def call_route(self, route_id_or_path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Invoke a predefined route by ID (e.g. 'core.patient.to_fhir') or path."""
+        if not isinstance(route_id_or_path, str):
+            raise TypeError(f"route_id_or_path must be a string, got {type(route_id_or_path).__name__}")
         if self.engine_url:
             path = PREDEFINED_ROUTES.get(route_id_or_path, route_id_or_path)
+            if path != path.strip() or " " in path or "?" in path:
+                raise ValueError("Expected a route path relative to the engine URL (no whitespace or query string)")
             if not path.startswith("/"):
                 path = "/" + path
             decoded_path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
-            if path.startswith("//") or "#" in path or "\\" in decoded_path or any(
-                part in {".", ".."} for part in decoded_path.split("/")
+            if (
+                path.startswith("//")
+                or decoded_path.startswith("//")
+                or "#" in path
+                or "\\" in decoded_path
+                or any(part in {".", ".."} for part in decoded_path.split("/"))
             ):
                 raise ValueError("Expected a route path relative to the engine URL")
             return self._post_json(f"{self.engine_url}{path}", payload)
@@ -921,9 +1266,35 @@ class FHIRAdapter:
         return {"valid": vr.valid, "errors": vr.errors, "warnings": vr.warnings}
 
     def run_verification(self, suite: Dict[str, Any]) -> Dict[str, Any]:
-        """Run a verification suite against the remote engine or standalone inline records."""
+        """Run a verification suite against the remote engine or standalone inline records.
+
+        Unknown case/expect keys (e.g. a camelCase ``fhirValid``) are
+        rejected instead of being silently ignored, an empty suite is an
+        error rather than a vacuous pass, and a record that raises is
+        reported as a failed record instead of aborting the whole run.
+        """
+        if not isinstance(suite, dict):
+            raise TypeError(f"suite must be a dict, got {type(suite).__name__}")
         if self.engine_url:
             return self._post_json(f"{self.engine_url}/v1/verify/run", suite)
+
+        cases = suite.get("cases")
+        if not cases:
+            raise ValueError("verification suite must include at least one case")
+        if not isinstance(cases, list):
+            raise TypeError("suite 'cases' must be a list")
+        for tc in cases:
+            if not isinstance(tc, dict):
+                raise TypeError("each verification case must be a dict")
+            for key in tc:
+                if key not in CASE_KEYS:
+                    raise _unknown_key(key, CASE_KEYS, "verification case")
+            expect = tc.get("expect") or {}
+            if not isinstance(expect, dict):
+                raise TypeError("verification case 'expect' must be a dict")
+            for key in expect:
+                if key not in EXPECT_KEYS:
+                    raise _unknown_key(key, EXPECT_KEYS, "verification expect")
 
         cases_out: List[Dict[str, Any]] = []
         total_records = 0
@@ -931,17 +1302,37 @@ class FHIRAdapter:
         failed_records = 0
         all_passed = True
 
-        for tc in suite.get("cases") or []:
+        for tc in cases:
             route_id = tc.get("route_id", "")
             records = tc.get("records") or []
             expect = tc.get("expect") or {}
             rec_results: List[Dict[str, Any]] = []
             case_passed = 0
             case_failed = 0
+            if not records:
+                all_passed = False
+                cases_out.append({
+                    "name": tc.get("name", route_id),
+                    "route_id": route_id,
+                    "total_records": 0,
+                    "passed_records": 0,
+                    "failed_records": 0,
+                    "records": [],
+                    "error": "case has no records",
+                })
+                continue
             for idx, rec in enumerate(records):
                 total_records += 1
                 failures: List[str] = []
-                resp = self.call_route(route_id, rec)
+                try:
+                    resp = self.call_route(route_id, rec)
+                except Exception as exc:  # one bad record must not abort the suite
+                    failures.append(f"record failed: {exc}")
+                    case_failed += 1
+                    failed_records += 1
+                    all_passed = False
+                    rec_results.append({"index": idx, "passed": False, "failures": failures, "response": {}})
+                    continue
                 val_obj = resp.get("validation") or resp
                 actual_valid = bool(val_obj.get("valid", False))
                 if "fhir_valid" in expect and actual_valid != bool(expect["fhir_valid"]):

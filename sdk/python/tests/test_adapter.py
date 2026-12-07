@@ -262,5 +262,124 @@ class TestPythonSDKMisuse(unittest.TestCase):
         self.assertIn("did you mean", str(ctx.exception))
 
 
+class TestPythonHardening(unittest.TestCase):
+    def test_misspelled_spec_keys_rejected_at_registration(self):
+        adapter = FHIRAdapter(guide="core")
+        with self.assertRaises(ValueError) as ctx:
+            adapter.register_mapping({"name": "t", "fields": {"x": {"target": "gender", "tranform": "lower"}}})
+        self.assertIn("did you mean", str(ctx.exception))
+        self.assertIn("transform", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            adapter.register_mapping({"name": "t", "fieldz": {"x": {"target": "id"}}})
+        self.assertIn("fields", str(ctx.exception))
+
+        with self.assertRaises(ValueError):
+            adapter.register_mapping({"name": "t", "fields": {"x": {"target": "code", "transform": "codeable_concept", "conceptMap": "kenya-gender"}}})
+
+        with self.assertRaises(ValueError):
+            adapter.register_mapping({"name": "t", "fields": {"x": {"target": "gender", "transform": "bogus"}}})
+
+        with self.assertRaises(ValueError):
+            adapter.register_mapping({"name": "t", "fields": {"x": {"transform": "identity"}}})
+
+    def test_wrong_types_rejected(self):
+        adapter = FHIRAdapter(guide="core", mappings=str(MAPPINGS_DIR))
+        with self.assertRaises(TypeError):
+            adapter.to_fhir("patient_mapping", "P10023")
+        with self.assertRaises(TypeError):
+            adapter.from_fhir("patient_mapping", None)
+        with self.assertRaises(TypeError):
+            adapter.validate("not-a-dict")
+
+    def test_constructor_type_and_version_checks(self):
+        with self.assertRaises(TypeError):
+            FHIRAdapter(version=123)
+        with self.assertRaises(TypeError):
+            FHIRAdapter(strict="false")
+        with self.assertRaises(ValueError):
+            FHIRAdapter(version="9.9.9")
+        # Case/whitespace/v-prefix spellings canonicalize.
+        adapter = FHIRAdapter(guide=" CORE ", version="v1.0.0")
+        self.assertEqual(adapter.guide, "core")
+        self.assertEqual(adapter.version, "1.0.0")
+        adapter.close()
+        with self.assertRaises(RuntimeError):
+            adapter.validate({"resourceType": "Patient"})
+
+    def test_transform_scalar_and_money_guards(self):
+        adapter = FHIRAdapter(guide="core")
+        adapter.register_mapping({
+            "name": "m1", "resource": "Patient",
+            "fields": {"x": {"target": "gender", "transform": "lower"}},
+        })
+        with self.assertRaises(ValueError):
+            adapter.to_fhir("m1", {"x": {"a": 1}})
+        adapter.register_mapping({
+            "name": "m2", "resource": "Patient",
+            "fields": {"x": {"target": "extension[0].valueMoney", "transform": "money_kes"}},
+        })
+        with self.assertRaises(ValueError):
+            adapter.to_fhir("m2", {"x": "NaN"})
+        out = adapter.to_fhir("m2", {"x": 2500})
+        self.assertEqual(out["extension"][0]["valueMoney"]["value"], 2500)
+
+    def test_verification_fails_closed_on_typos_and_bad_records(self):
+        adapter = FHIRAdapter(mappings=str(MAPPINGS_DIR))
+        with self.assertRaises(ValueError) as ctx:
+            adapter.run_verification({"cases": [{
+                "route_id": "core.patient.validate",
+                "records": [{"resourceType": "Patient"}],
+                "expect": {"fhirValid": True},
+            }]})
+        self.assertIn("fhir_valid", str(ctx.exception))
+
+        with self.assertRaises(ValueError):
+            adapter.run_verification({})
+
+        report = adapter.run_verification({"cases": [{
+            "route_id": "core.patient.to_fhir",
+            "records": [{"patient_id": "P1", "gender": "ALIEN"}],
+            "expect": {"fhir_valid": True},
+        }]})
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["failed_records"], 1)
+
+        report = adapter.run_verification({"cases": [{
+            "route_id": "core.patient.to_fhir",
+            "records": [],
+            "expect": {"fhir_valid": True},
+        }]})
+        self.assertFalse(report["passed"])
+
+    def test_route_listings_are_copies_and_scoped(self):
+        adapter = FHIRAdapter(guide="core")
+        routes_info = adapter.list_routes()
+        routes_info["predefined"]["core.patient.to_fhir"] = "/PWNED"
+        self.assertEqual(PREDEFINED_ROUTES["core.patient.to_fhir"], "/v1/core/patients")
+
+        core_only = adapter.import_routes("core")
+        self.assertTrue(core_only["imported"])
+        self.assertTrue(all(r["guide"] == "core" for r in core_only["imported"]))
+        self.assertEqual(adapter.import_routes("none"), {"imported": []})
+        with self.assertRaises(TypeError):
+            adapter.import_routes(123)
+
+    def test_load_mappings_reports_bad_files(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "noname.yaml").write_text("resource: Patient\nfields:\n  x:\n    target: id\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                FHIRAdapter(mappings=tmp)
+        with tempfile.TemporaryDirectory() as tmp:
+            body = "name: dup\nresource: Patient\nfields:\n  x:\n    target: id\n"
+            Path(tmp, "a.yaml").write_text(body, encoding="utf-8")
+            Path(tmp, "b.yaml").write_text(body, encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                FHIRAdapter(mappings=tmp)
+            self.assertIn("duplicate", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
