@@ -65,6 +65,11 @@ func (m *MemoryDocumentStore) ListCollections(context.Context) ([]string, error)
 }
 
 func (m *MemoryDocumentStore) Find(ctx context.Context, collection string, filter map[string]any, limit, offset int) ([]map[string]any, error) {
+	return m.FindOrdered(ctx, collection, filter, "", limit, offset)
+}
+
+// FindOrdered is Find with ordering applied before pagination.
+func (m *MemoryDocumentStore) FindOrdered(ctx context.Context, collection string, filter map[string]any, orderBy string, limit, offset int) ([]map[string]any, error) {
 	if m == nil {
 		return nil, fmt.Errorf("memory document store is not initialized; use NewMemoryDocumentStore")
 	}
@@ -74,7 +79,7 @@ func (m *MemoryDocumentStore) Find(ctx context.Context, collection string, filte
 	if !ok {
 		return nil, fmt.Errorf("collection %q not found", collection)
 	}
-	return records.Page(ctx, docs, filter, limit, offset)
+	return records.Page(ctx, docs, filter, orderBy, limit, offset)
 }
 
 func (m *MemoryDocumentStore) Changes(_ context.Context, collection, since string) ([]sources.ChangeEvent, error) {
@@ -83,11 +88,14 @@ func (m *MemoryDocumentStore) Changes(_ context.Context, collection, since strin
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	docs := m.data[collection]
+	docs, ok := m.data[collection]
+	if !ok {
+		return nil, fmt.Errorf("collection %q not found", collection)
+	}
 	var events []sources.ChangeEvent
 	for idx, d := range docs {
 		tsStr, _ := d["updated_at"].(string)
-		if since != "" && tsStr != "" && tsStr <= since {
+		if since != "" && (tsStr == "" || tsStr <= since) {
 			continue
 		}
 		id := fmt.Sprint(d["_id"])
@@ -199,7 +207,20 @@ func (c *Connector) FetchRecords(ctx context.Context, collection string, opts so
 	if err != nil {
 		return nil, err
 	}
-	return store.Find(ctx, collection, opts.Filters, opts.Limit, opts.Offset)
+	if mem, ok := store.(*MemoryDocumentStore); ok {
+		return mem.FindOrdered(ctx, collection, opts.Filters, opts.OrderBy, opts.Limit, opts.Offset)
+	}
+	rows, err := store.Find(ctx, collection, opts.Filters, opts.Limit, opts.Offset)
+	if err != nil {
+		return nil, err
+	}
+	// Custom stores paginate internally and cannot be ordered here before
+	// their limit applies; sort the returned page so OrderBy is never
+	// silently ignored.
+	if opts.OrderBy != "" {
+		records.Sort(rows, opts.OrderBy)
+	}
+	return rows, nil
 }
 
 func (c *Connector) StreamRecords(ctx context.Context, collection string, opts sources.QueryOptions) (<-chan map[string]any, <-chan error) {
@@ -208,6 +229,9 @@ func (c *Connector) StreamRecords(ctx context.Context, collection string, opts s
 	go func() {
 		defer close(out)
 		defer close(errs)
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		store, err := c.requireStore()
 		if err != nil {
 			errs <- err

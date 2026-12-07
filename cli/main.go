@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -55,6 +56,11 @@ func newFlagSet(name string) *flag.FlagSet {
 
 func parseFlags(fs *flag.FlagSet, args []string) {
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(os.Stdout)
+			fs.Usage()
+			os.Exit(0)
+		}
 		fs.SetOutput(os.Stderr)
 		fmt.Fprintf(os.Stderr, "error: %v%s\n", err, flagHint(fs, err))
 		fs.Usage()
@@ -182,6 +188,9 @@ func main() {
 		must(err)
 		out, _ := json.MarshalIndent(res, "", "  ")
 		fmt.Println(string(out))
+		if !res.Validation.Valid {
+			os.Exit(2)
+		}
 
 	case "from-fhir":
 		fs := newFlagSet("from-fhir")
@@ -208,6 +217,7 @@ func main() {
 		fmt.Println(string(out))
 
 	case "validate-stream":
+		parseFlags(newFlagSet("validate-stream"), os.Args[2:])
 		adapter, err := engine.NewAdapter(engine.Config{})
 		must(err)
 		scanner := bufio.NewScanner(os.Stdin)
@@ -221,7 +231,7 @@ func main() {
 				Resource map[string]any   `json:"resource"`
 			}
 			if err := strictdecode.JSON(scanner.Bytes(), &req); err != nil {
-				must(out.Encode(map[string]any{"error": "invalid JSON validation request"}))
+				must(out.Encode(map[string]any{"error": "invalid JSON validation request: " + err.Error()}))
 				continue
 			}
 			if req.Guide == "" {
@@ -416,6 +426,7 @@ func main() {
 			EnableUI: true, AllowConfigurationWrites: *allowWrites,
 		})
 		must(err)
+		warnUnknownKenyaEnv()
 		token := os.Getenv("KENYA_FHIR_API_TOKEN")
 		host, _, err := net.SplitHostPort(*addr)
 		must(err)
@@ -464,6 +475,20 @@ func main() {
 	}
 }
 
+// warnUnknownKenyaEnv warns about KENYA_FHIR_* variables that match no
+// setting this CLI reads, so a typo such as KENYA_FHIR_API_TOKN does not
+// silently leave authentication off on a loopback listener.
+func warnUnknownKenyaEnv() {
+	known := []string{"KENYA_FHIR_API_TOKEN", "KENYA_FHIR_PACKAGE_CACHE", "KENYA_FHIR_CLI"}
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(key, "KENYA_FHIR_") && !slices.Contains(known, key) {
+			fmt.Fprintf(os.Stderr, "warning: unrecognized environment variable %s%s; settings use KENYA_FHIR_API_TOKEN and KENYA_FHIR_PACKAGE_CACHE\n",
+				key, suggest.Hint(key, known))
+		}
+	}
+}
+
 func loopbackHost(host string) bool {
 	ip, _ := netip.ParseAddr(host)
 	return ip.IsLoopback() || strings.EqualFold(host, "localhost")
@@ -499,9 +524,9 @@ func serveHandler(next http.Handler, token string, local bool) http.Handler {
 			return
 		}
 		if token != "" {
-			value, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			scheme, value, hasScheme := strings.Cut(r.Header.Get("Authorization"), " ")
 			actual := sha256.Sum256([]byte(value))
-			if !ok || subtle.ConstantTimeCompare(actual[:], expected[:]) != 1 {
+			if !hasScheme || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(actual[:], expected[:]) != 1 {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				http.Error(w, "authentication required", http.StatusUnauthorized)
 				return

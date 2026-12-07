@@ -15,6 +15,7 @@ import (
 
 	"github.com/villefridus-ii-gitau/kenya-fhir/internal/suggest"
 	"github.com/villefridus-ii-gitau/kenya-fhir/sources"
+	"github.com/villefridus-ii-gitau/kenya-fhir/sources/internal/records"
 )
 
 // Dialect specifies SQL placeholder and identifier quoting conventions.
@@ -475,6 +476,10 @@ func (c *Connector) recordsQuery(table string, opts sources.QueryOptions) (strin
 		sort.Strings(keys)
 		var conds []string
 		for _, k := range keys {
+			if opts.Filters[k] == nil {
+				conds = append(conds, fmt.Sprintf("%s IS NULL", c.quoteIdent(k)))
+				continue
+			}
 			conds = append(conds, fmt.Sprintf("%s = %s", c.quoteIdent(k), c.placeholder(argIdx)))
 			args = append(args, opts.Filters[k])
 			argIdx++
@@ -484,11 +489,15 @@ func (c *Connector) recordsQuery(table string, opts sources.QueryOptions) (strin
 	}
 
 	if opts.OrderBy != "" {
-		if err := validateIdent(opts.OrderBy); err != nil {
+		field, desc := records.ParseOrderBy(opts.OrderBy)
+		if err := validateIdent(field); err != nil {
 			return "", nil, err
 		}
 		sb.WriteString(" ORDER BY ")
-		sb.WriteString(c.quoteIdent(opts.OrderBy))
+		sb.WriteString(c.quoteIdent(field))
+		if desc {
+			sb.WriteString(" DESC")
+		}
 	}
 	switch c.dialect {
 	case DialectSQLServer, DialectOracle:
@@ -520,13 +529,17 @@ func (c *Connector) recordsQuery(table string, opts sources.QueryOptions) (strin
 }
 
 // StreamRecords uses one cursor with database/sql and applies opts.Limit in SQL.
-// For a custom QueryExecutor, opts.Limit sets the size of each fetched page.
+// For a custom QueryExecutor, opts.Limit is a total cap on streamed rows
+// (fetched in pages of at most Limit, like FetchRecords would return).
 func (c *Connector) StreamRecords(ctx context.Context, table string, opts sources.QueryOptions) (<-chan map[string]any, <-chan error) {
 	out := make(chan map[string]any)
 	errs := make(chan error, 1)
 	go func() {
 		defer close(out)
 		defer close(errs)
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		if opts.Limit < 0 || opts.Offset < 0 {
 			errs <- fmt.Errorf("limit and offset must be nonnegative")
 			return
@@ -558,10 +571,14 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 		if pageSize <= 0 {
 			pageSize = 100
 		}
+		remaining := opts.Limit // total cap; <= 0 means unlimited
 		offset := opts.Offset
 		for {
 			pageOpts := opts
 			pageOpts.Limit = pageSize
+			if remaining > 0 && pageOpts.Limit > remaining {
+				pageOpts.Limit = remaining
+			}
 			pageOpts.Offset = offset
 			rows, err := c.FetchRecords(ctx, table, pageOpts)
 			if err != nil {
@@ -571,7 +588,13 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 			if len(rows) == 0 {
 				return
 			}
-			for _, r := range rows {
+			// Never emit more than the cap, even if an executor returns
+			// more rows than requested.
+			emit := rows
+			if remaining > 0 && len(emit) > remaining {
+				emit = emit[:remaining]
+			}
+			for _, r := range emit {
 				select {
 				case <-ctx.Done():
 					errs <- ctx.Err()
@@ -579,9 +602,14 @@ func (c *Connector) StreamRecords(ctx context.Context, table string, opts source
 				case out <- r:
 				}
 			}
-			if len(rows) < pageSize {
-				return
+			if remaining > 0 {
+				remaining -= len(emit)
+				if remaining <= 0 {
+					return
+				}
 			}
+			// Terminate on an empty page rather than a short one: custom
+			// executors may legitimately return short pages.
 			offset += len(rows)
 		}
 	}()

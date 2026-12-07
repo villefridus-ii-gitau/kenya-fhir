@@ -65,7 +65,11 @@ func NewRunner(opts Options) *Runner {
 			client.Timeout = opts.HTTPClient.Timeout
 		}
 	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if opts.HTTPClient != nil && opts.HTTPClient.CheckRedirect != nil {
+		client.CheckRedirect = opts.HTTPClient.CheckRedirect
+	} else {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	opts.HTTPClient = client
 	return &Runner{opts: opts}
 }
@@ -125,7 +129,13 @@ func (r *Runner) RunSuite(ctx context.Context, suite *VerifySuite) (*Verificatio
 			return nil, fmt.Errorf("invalid verification base URL")
 		}
 		ip, _ := netip.ParseAddr(base.Hostname())
+		if ip.IsLinkLocalUnicast() {
+			return nil, fmt.Errorf("verification base URL must not use a link-local address")
+		}
 		local := ip.IsLoopback() || strings.EqualFold(base.Hostname(), "localhost")
+		if base.Scheme != "http" && base.Scheme != "https" {
+			return nil, fmt.Errorf("invalid verification base URL scheme %q%s; use https", base.Scheme, suggest.Hint(base.Scheme, []string{"https", "http"}))
+		}
 		if base.Scheme != "https" && !(base.Scheme == "http" && local) {
 			return nil, fmt.Errorf("remote verification requires HTTPS outside loopback")
 		}
@@ -226,6 +236,17 @@ func (r *Runner) runCase(
 		}
 		matchedRoute = rt
 		hasRoute = true
+		if strings.TrimSpace(tc.Path) != "" || strings.TrimSpace(tc.Method) != "" {
+			conflicts := []string{}
+			if strings.TrimSpace(tc.Path) != "" {
+				conflicts = append(conflicts, "path")
+			}
+			if strings.TrimSpace(tc.Method) != "" {
+				conflicts = append(conflicts, "method")
+			}
+			cr.Error = fmt.Sprintf("case %q specifies both route_id %q and explicit %s; use route_id alone or path/method alone", tc.Name, tc.RouteID, strings.Join(conflicts, " and "))
+			return cr
+		}
 		if method == "" {
 			method = rt.Method
 		}
@@ -249,8 +270,18 @@ func (r *Runner) runCase(
 		cr.Error = "verification path must start with a single slash"
 		return cr
 	}
-	if _, err := url.ParseRequestURI(path); err != nil {
+	if strings.Contains(path, "\\") {
 		cr.Error = "invalid verification path"
+		return cr
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "." || seg == ".." {
+			cr.Error = "invalid verification path: dot segments are not allowed"
+			return cr
+		}
+	}
+	if _, err := url.ParseRequestURI(path); err != nil {
+		cr.Error = fmt.Sprintf("invalid verification path %q: %v", path, err)
 		return cr
 	}
 	// Load input records (inline or from Mode B connector)

@@ -37,6 +37,9 @@ func (c *Connector) LoadJSON(collection string, data []byte) error {
 	if c == nil {
 		return errNilConnector
 	}
+	if strings.TrimSpace(string(data)) == "null" {
+		return fmt.Errorf("parsing JSON for %q: expected an array of objects or a single object, got null", collection)
+	}
 	var records []map[string]any
 	if err := jsonutil.Unmarshal(data, &records); err != nil {
 		// Try single object fallback
@@ -69,6 +72,14 @@ func (c *Connector) LoadCSV(collection string, r io.Reader) error {
 	headers, err := cr.Read()
 	if err != nil {
 		return fmt.Errorf("reading CSV header: %w", err)
+	}
+	seenHeaders := make(map[string]bool, len(headers))
+	for _, h := range headers {
+		name := strings.TrimSpace(h)
+		if seenHeaders[name] {
+			return fmt.Errorf("duplicate CSV header %q", name)
+		}
+		seenHeaders[name] = true
 	}
 	var records []map[string]any
 	for {
@@ -151,7 +162,7 @@ func (c *Connector) FetchRecords(ctx context.Context, collection string, opts so
 		return nil, fmt.Errorf("collection %q not found", collection)
 	}
 
-	return store.Page(ctx, recs, opts.Filters, opts.Limit, opts.Offset)
+	return store.Page(ctx, recs, opts.Filters, opts.OrderBy, opts.Limit, opts.Offset)
 }
 
 func (c *Connector) StreamRecords(ctx context.Context, collection string, opts sources.QueryOptions) (<-chan map[string]any, <-chan error) {
@@ -160,6 +171,9 @@ func (c *Connector) StreamRecords(ctx context.Context, collection string, opts s
 	go func() {
 		defer close(out)
 		defer close(errs)
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		recs, err := c.FetchRecords(ctx, collection, opts)
 		if err != nil {
 			errs <- err
@@ -190,7 +204,10 @@ func (c *Connector) TrackChanges(_ context.Context, collection, since string) ([
 	var events []sources.ChangeEvent
 	for idx, r := range recs {
 		tsStr, _ := r["updated_at"].(string)
-		if since != "" && tsStr != "" && tsStr <= since {
+		// Records without a watermark cannot be proven newer than since;
+		// excluding them matches the SQL connector (NULL watermark) and
+		// avoids silently re-syncing everything.
+		if since != "" && (tsStr == "" || tsStr <= since) {
 			continue
 		}
 		ts := time.Now().UTC()

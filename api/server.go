@@ -234,6 +234,11 @@ func (s *Server) ImportRoutePack(pack *routes.RoutePack) error {
 	if s.Adapter != nil {
 		reg = s.Adapter.Profiles()
 	}
+	if reg == nil {
+		// Even without an adapter, guide/profile typos must be caught at
+		// import time rather than silently imported.
+		reg = profiles.NewRegistry()
+	}
 	if err := routes.ValidatePack(pack, reg); err != nil {
 		return err
 	}
@@ -378,13 +383,12 @@ func (s *Server) handleMappings(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"mapping": spec})
 	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		methodNotAllowed(w, "method not allowed", http.MethodGet, http.MethodPost)
 	}
 }
 
 func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "GET required")
+	if !allowGET(w, r) {
 		return
 	}
 	builtin := routes.BuiltinAdapterRoutes()
@@ -401,7 +405,7 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRoutesImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		methodNotAllowed(w, "POST required", http.MethodPost)
 		return
 	}
 	if !s.options.AllowConfigurationWrites {
@@ -414,6 +418,17 @@ func (s *Server) handleRoutesImport(w http.ResponseWriter, r *http.Request) {
 		Spec   string   `json:"spec"`
 	}
 	if !decodeBody(w, r, &req) {
+		return
+	}
+
+	selectors := 0
+	for _, set := range []bool{req.Spec != "", len(req.Guides) > 0, req.Pack != ""} {
+		if set {
+			selectors++
+		}
+	}
+	if selectors > 1 {
+		writeError(w, http.StatusBadRequest, "provide only one of 'pack', 'guides' or 'spec'")
 		return
 	}
 
@@ -448,7 +463,7 @@ func (s *Server) handleRoutesImport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleToFHIR(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		methodNotAllowed(w, "POST required", http.MethodPost)
 		return
 	}
 	var req struct {
@@ -456,6 +471,14 @@ func (s *Server) handleToFHIR(w http.ResponseWriter, r *http.Request) {
 		Record  map[string]any `json:"record"`
 	}
 	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Mapping) == "" {
+		writeError(w, http.StatusBadRequest, "mapping is required")
+		return
+	}
+	if req.Record == nil {
+		writeError(w, http.StatusBadRequest, "record is required")
 		return
 	}
 	res, err := s.Adapter.ToFHIRContext(r.Context(), req.Mapping, req.Record)
@@ -468,7 +491,7 @@ func (s *Server) handleToFHIR(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFromFHIR(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		methodNotAllowed(w, "POST required", http.MethodPost)
 		return
 	}
 	var req struct {
@@ -477,6 +500,14 @@ func (s *Server) handleFromFHIR(w http.ResponseWriter, r *http.Request) {
 		Strict   bool           `json:"strict"`
 	}
 	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Mapping) == "" {
+		writeError(w, http.StatusBadRequest, "mapping is required")
+		return
+	}
+	if req.Resource == nil {
+		writeError(w, http.StatusBadRequest, "resource is required")
 		return
 	}
 	out, err := s.Adapter.FromFHIRContext(r.Context(), req.Mapping, req.Resource, req.Strict)
@@ -489,7 +520,7 @@ func (s *Server) handleFromFHIR(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleValidate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		methodNotAllowed(w, "POST required", http.MethodPost)
 		return
 	}
 	var req struct {
@@ -499,6 +530,10 @@ func (s *Server) handleValidate(w http.ResponseWriter, r *http.Request) {
 		Resource map[string]any   `json:"resource"`
 	}
 	if !decodeBody(w, r, &req) {
+		return
+	}
+	if req.Resource == nil {
+		writeError(w, http.StatusBadRequest, "resource is required")
 		return
 	}
 	res := s.Adapter.ValidateForGuide(r.Context(), req.Guide, req.Version, req.Profile, req.Resource)
@@ -515,7 +550,7 @@ type bundleRequest struct {
 
 func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		methodNotAllowed(w, "POST required", http.MethodPost)
 		return
 	}
 	var req bundleRequest
@@ -525,6 +560,10 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) composeBundle(w http.ResponseWriter, r *http.Request, req bundleRequest) {
+	if len(req.Items) == 0 {
+		writeError(w, http.StatusBadRequest, "items is required and must contain at least one bundle item")
+		return
+	}
 	if !s.options.AllowConfigurationWrites {
 		for _, item := range req.Items {
 			if len(item.Mapping) > 0 {
@@ -568,7 +607,7 @@ func (s *Server) handleStructureMap(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		methodNotAllowed(w, "POST required", http.MethodPost)
 		return
 	}
 	var suite verify.VerifySuite
@@ -693,7 +732,11 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 	switch rt.Mode {
 	case routes.ModeToFHIR:
 		rec := body
-		if wrapped, ok := body["record"].(map[string]any); ok && len(body) <= 2 {
+		if wrapped, ok := body["record"].(map[string]any); ok {
+			if len(body) > 1 {
+				writeError(w, http.StatusBadRequest, "ambiguous body: send either the record fields directly or a single {\"record\": {...}} wrapper")
+				return
+			}
 			rec = wrapped
 		}
 		res, err := s.Adapter.ToFHIRContext(r.Context(), rt.Mapping, rec)
@@ -709,7 +752,11 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 
 	case routes.ModeFromFHIR:
 		resPayload := body
-		if wrapped, ok := body["resource"].(map[string]any); ok && len(body) <= 2 {
+		if wrapped, ok := body["resource"].(map[string]any); ok {
+			if len(body) > 1 {
+				writeError(w, http.StatusBadRequest, "ambiguous body: send either the resource fields directly or a single {\"resource\": {...}} wrapper")
+				return
+			}
 			resPayload = wrapped
 		}
 		out, err := s.Adapter.FromFHIRContext(r.Context(), rt.Mapping, resPayload, rt.Strict)
@@ -721,7 +768,11 @@ func (s *Server) executeImportedRoute(w http.ResponseWriter, r *http.Request, rt
 
 	case routes.ModeValidate:
 		resPayload := body
-		if wrapped, ok := body["resource"].(map[string]any); ok && len(body) <= 3 {
+		if wrapped, ok := body["resource"].(map[string]any); ok {
+			if len(body) > 1 {
+				writeError(w, http.StatusBadRequest, "ambiguous body: send either the resource fields directly or a single {\"resource\": {...}} wrapper")
+				return
+			}
 			resPayload = wrapped
 		}
 		valRes := s.Adapter.ValidateForGuide(r.Context(), rt.Guide, rt.Version, rt.Profile, resPayload)
@@ -742,6 +793,11 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(ui.IndexHTML))
+}
+
+func methodNotAllowed(w http.ResponseWriter, message string, allowed ...string) {
+	w.Header().Set("Allow", strings.Join(allowed, ", "))
+	writeError(w, http.StatusMethodNotAllowed, message)
 }
 
 func allowGET(w http.ResponseWriter, r *http.Request) bool {
@@ -769,6 +825,13 @@ const maxRequestBytes = 4 << 20
 // (and duplicate keys) are rejected with the offending field named, so a
 // body like {"guid":"erx",...} cannot silently fall back to defaults.
 func decodeBody[T any](w http.ResponseWriter, r *http.Request, dst *T) bool {
+	if ct := r.Header.Get("Content-Type"); ct != "" {
+		media := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+		if media != "application/json" && media != "application/fhir+json" {
+			writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+			return false
+		}
+	}
 	object := dst
 	err := strictdecode.Reader(r.Body, &object)
 	if err == nil && object != nil {
@@ -778,7 +841,7 @@ func decodeBody[T any](w http.ResponseWriter, r *http.Request, dst *T) bool {
 	switch {
 	case errors.As(err, &tooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
-	case err != nil && (strings.Contains(err.Error(), "unknown field") || strings.Contains(err.Error(), "duplicate key")):
+	case err != nil && (strings.Contains(err.Error(), "unknown field") || strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "cannot unmarshal")):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusBadRequest, "expected a single JSON object")

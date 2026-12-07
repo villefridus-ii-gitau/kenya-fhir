@@ -336,6 +336,10 @@ func WithSource(cfg Config, conn Connector) Config { return sdk.WithSource(cfg, 
 // NewExchangeClient creates a stage-gated HIE/SHA exchange client.
 func NewExchangeClient(cfg ExchangeConfig) *ExchangeClient { return sdk.NewExchangeClient(cfg) }
 
+// ValidateExchangeConfig reports exchange configuration mistakes (including
+// the production certification gate) without submitting anything.
+func ValidateExchangeConfig(cfg ExchangeConfig) error { return sdk.ValidateExchangeConfig(cfg) }
+
 // MountRoutes mounts the FHIR HTTP handlers (and optional guide routes) on mux.
 func MountRoutes(mux *http.ServeMux, adapter *Adapter, opts MountOptions) (*api.Server, error) {
 	return sdk.MountRoutes(mux, adapter, opts)

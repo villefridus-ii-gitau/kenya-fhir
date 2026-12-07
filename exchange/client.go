@@ -126,6 +126,9 @@ func NewClient(cfg Config) *Client {
 		setErr(fmt.Errorf("unknown exchange stage %q (allowed: %s)%s",
 			cfg.Stage, strings.Join(stages, ", "), suggest.Hint(string(cfg.Stage), stages)))
 	}
+	if cfg.Stage == StageProduction && cfg.CertificationAttested && isPlaceholderCertificationID(cfg.CertificationID) {
+		setErr(fmt.Errorf("CertificationID %q looks like a placeholder; provide the real DHA certification identifier", cfg.CertificationID))
+	}
 	if cfg.MaxRetries < 0 {
 		setErr(fmt.Errorf("MaxRetries must be nonnegative"))
 	} else if cfg.MaxRetries > 10 {
@@ -163,7 +166,9 @@ func NewClient(cfg Config) *Client {
 	} else {
 		ip, _ := netip.ParseAddr(base.Hostname())
 		local := ip.IsLoopback() || strings.EqualFold(base.Hostname(), "localhost")
-		if base.Scheme != "https" && !(base.Scheme == "http" && local && cfg.Stage == StageSandbox) {
+		if base.Scheme != "http" && base.Scheme != "https" {
+			setErr(fmt.Errorf("invalid exchange base URL scheme %q%s; use https", base.Scheme, suggest.Hint(base.Scheme, []string{"https", "http"})))
+		} else if base.Scheme != "https" && !(base.Scheme == "http" && local && cfg.Stage == StageSandbox) {
 			setErr(fmt.Errorf("exchange requires HTTPS outside a loopback sandbox"))
 		}
 		endpoint = strings.TrimRight(cfg.BaseURL, "/")
@@ -176,6 +181,36 @@ func NewClient(cfg Config) *Client {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+// isPlaceholderCertificationID reports whether an attestation identifier is
+// obviously not a real DHA certification ID (a common copy-paste trap that
+// would otherwise pass the presence-only production gate).
+func isPlaceholderCertificationID(id string) bool {
+	v := strings.ToLower(strings.TrimSpace(id))
+	if len(v) < 4 {
+		return true
+	}
+	switch v {
+	case "todo", "tbd", "changeme", "change-me", "placeholder", "example",
+		"test", "dummy", "fake", "none", "null", "xxxx", "1234", "0000",
+		"not-set", "unset", "n/a", "na":
+		return true
+	}
+	return false
+}
+
+// ValidateConfig reports configuration mistakes (including the production
+// certification gate) without submitting anything, for wiring-time checks.
+func ValidateConfig(cfg Config) error {
+	c := NewClient(cfg)
+	if c.cfgErr != nil {
+		return c.cfgErr
+	}
+	if c.cfg.Stage == StageProduction && (!c.cfg.CertificationAttested || strings.TrimSpace(c.cfg.CertificationID) == "") {
+		return ErrCertificationRequired
+	}
+	return nil
 }
 
 // Stage returns the environment selected for this transport.

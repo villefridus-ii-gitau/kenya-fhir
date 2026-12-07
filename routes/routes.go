@@ -119,8 +119,16 @@ func ValidatePack(pack *RoutePack, reg *profiles.Registry) error {
 	seenPaths := make(map[string]bool)
 	prefix := NormalizePrefix(pack.Prefix)
 
-	for idx, r := range pack.Routes {
-		if strings.TrimSpace(r.ID) == "" {
+	for idx := range pack.Routes {
+		r := &pack.Routes[idx]
+		// Normalize in place so every later check (and the stored route)
+		// sees the canonical spelling: an unnormalized mode previously
+		// bypassed the mapping-required check below.
+		r.ID = strings.TrimSpace(r.ID)
+		r.Method = strings.ToUpper(strings.TrimSpace(r.Method))
+		r.Mode = RouteMode(strings.ToLower(strings.TrimSpace(string(r.Mode))))
+		r.Guide = profiles.GuideID(strings.TrimSpace(string(r.Guide)))
+		if r.ID == "" {
 			return fmt.Errorf("route[%d] is missing required 'id'", idx)
 		}
 		if seenIDs[r.ID] {
@@ -131,12 +139,12 @@ func ValidatePack(pack *RoutePack, reg *profiles.Registry) error {
 		if !strings.HasPrefix(r.Path, "/") {
 			return fmt.Errorf("route %q path %q must start with '/'", r.ID, r.Path)
 		}
-		method := strings.ToUpper(strings.TrimSpace(r.Method))
+		method := r.Method
 		if method != http.MethodGet && method != http.MethodPost && method != http.MethodPut {
 			return fmt.Errorf("route %q has unsupported HTTP method %q (allowed: GET, POST, PUT)", r.ID, r.Method)
 		}
 
-		switch RouteMode(strings.ToLower(strings.TrimSpace(string(r.Mode)))) {
+		switch r.Mode {
 		case ModeToFHIR, ModeFromFHIR, ModeValidate, ModeBundle:
 		default:
 			return fmt.Errorf("route %q has invalid mode %q (allowed: %s)%s", r.ID, r.Mode,
@@ -153,7 +161,7 @@ func ValidatePack(pack *RoutePack, reg *profiles.Registry) error {
 			return fmt.Errorf("route %q requires a clean local path of at most 256 bytes", r.ID)
 		}
 		if _, err := url.ParseRequestURI(fullPath); err != nil {
-			return fmt.Errorf("invalid route path")
+			return fmt.Errorf("route %q has invalid path %q: %w", r.ID, fullPath, err)
 		}
 		for _, builtin := range BuiltinAdapterRoutes() {
 			if fullPath == builtin.Path || fullPath == "/" || strings.HasPrefix(fullPath, PathUI) {
@@ -166,13 +174,55 @@ func ValidatePack(pack *RoutePack, reg *profiles.Registry) error {
 		}
 		seenPaths[key] = true
 
-		if reg != nil && r.Guide != "" {
-			if _, err := reg.ResolveGuide(string(r.Guide)); err != nil {
-				return fmt.Errorf("route %q: %w", r.ID, err)
+		if reg != nil {
+			guide := r.Guide
+			if guide != "" {
+				desc, err := reg.ResolveGuide(string(guide))
+				if err != nil {
+					return fmt.Errorf("route %q: %w", r.ID, err)
+				}
+				guide = desc.ID
 			}
 			if r.Profile != "" {
-				if _, _, err := reg.ResolveProfile(r.Guide, r.Version, r.Profile); err != nil {
-					return fmt.Errorf("route %q: %w", r.ID, err)
+				if guide != "" {
+					if _, _, err := reg.ResolveProfile(guide, r.Version, r.Profile); err != nil {
+						return fmt.Errorf("route %q: %w", r.ID, err)
+					}
+				} else {
+					// A profile without a guide must still exist somewhere.
+					found := false
+					for _, g := range reg.ListGuides() {
+						if _, _, err := reg.ResolveProfile(g.ID, r.Version, r.Profile); err == nil {
+							found = true
+							break
+						}
+					}
+					if !found {
+						candidates := make([]string, 0)
+						seen := make(map[string]bool)
+						for _, p := range reg.ListProfiles("") {
+							for _, cand := range []string{p.ID, p.ResourceType} {
+								if cand != "" && !seen[cand] {
+									seen[cand] = true
+									candidates = append(candidates, cand)
+								}
+							}
+						}
+						return fmt.Errorf("route %q: profile %q not found in any guide%s", r.ID, r.Profile, suggest.Hint(r.Profile, candidates))
+					}
+				}
+			}
+			if r.ExpectedResource != "" {
+				if _, ok := reg.CanonicalResourceType(r.ExpectedResource); !ok {
+					candidates := make([]string, 0)
+					seen := make(map[string]bool)
+					for _, p := range reg.ListProfiles("") {
+						if p.ResourceType != "" && !seen[p.ResourceType] {
+							seen[p.ResourceType] = true
+							candidates = append(candidates, p.ResourceType)
+						}
+					}
+					return fmt.Errorf("route %q: unknown expected_resource %q%s", r.ID, r.ExpectedResource, suggest.Hint(r.ExpectedResource, candidates))
 				}
 			}
 		}

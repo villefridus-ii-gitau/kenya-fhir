@@ -3,6 +3,7 @@ package sources_test
 import (
 	"context"
 	stdsql "database/sql"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,9 +33,39 @@ func (m *mockSQLExec) QueryRows(_ context.Context, query string, args ...any) ([
 		}, nil
 	}
 	if m.pages != nil {
-		rows := m.pages[m.callNum]
-		m.callNum++
-		return rows, nil
+		// Behave like a real executor: slice the flattened dataset by the
+		// query's OFFSET/LIMIT clauses.
+		var all []map[string]any
+		for i := 0; ; i++ {
+			page, ok := m.pages[i]
+			if !ok {
+				break
+			}
+			all = append(all, page...)
+		}
+		offset, limit := 0, 0
+		if idx := strings.Index(query, "OFFSET "); idx >= 0 {
+			rest := query[idx+len("OFFSET "):]
+			if sp := strings.IndexByte(rest, ' '); sp >= 0 {
+				rest = rest[:sp]
+			}
+			offset, _ = strconv.Atoi(rest)
+		}
+		if idx := strings.Index(query, "LIMIT "); idx >= 0 {
+			rest := query[idx+len("LIMIT "):]
+			if sp := strings.IndexByte(rest, ' '); sp >= 0 {
+				rest = rest[:sp]
+			}
+			limit, _ = strconv.Atoi(rest)
+		}
+		if offset >= len(all) {
+			return nil, nil
+		}
+		end := len(all)
+		if limit > 0 && offset+limit < end {
+			end = offset + limit
+		}
+		return all[offset:end], nil
 	}
 	return []map[string]any{
 		{"id": "1", "patient_id": "P10023", "full_name": "Jane Wanjiku", "gender": "female", "birth_date": "1995-06-10", "updated_at": "2026-11-23T08:00:00Z"},
@@ -180,21 +211,30 @@ func TestSQLConnectorDialectsStreamingAndSafety(t *testing.T) {
 		t.Fatalf("unexpected SQL TrackChanges: %+v err=%v", events, err)
 	}
 
-	// Multi-page StreamRecords
-	pagedExec := &mockSQLExec{
-		pages: map[int][]map[string]any{
-			0: {{"id": "1"}, {"id": "2"}},
-			1: {{"id": "3"}},
-		},
+	// Multi-page StreamRecords: Limit is a total cap (consistent with
+	// FetchRecords and the database/sql path), checked both capped and
+	// unlimited across pages.
+	countRows := func(opts sources.QueryOptions) (int, error) {
+		// The mock pages by call number, so give each stream a fresh mock.
+		pagedExec := &mockSQLExec{
+			pages: map[int][]map[string]any{
+				0: {{"id": "1"}, {"id": "2"}},
+				1: {{"id": "3"}},
+			},
+		}
+		pagedConn := sqlconn.NewConnector(sqlconn.DialectPostgres, "public", pagedExec)
+		ch, errs := pagedConn.StreamRecords(ctx, "patients", opts)
+		n := 0
+		for range ch {
+			n++
+		}
+		return n, <-errs
 	}
-	pagedConn := sqlconn.NewConnector(sqlconn.DialectPostgres, "public", pagedExec)
-	ch, errs := pagedConn.StreamRecords(ctx, "patients", sources.QueryOptions{Limit: 2})
-	count := 0
-	for range ch {
-		count++
+	if count, err := countRows(sources.QueryOptions{Limit: 2}); err != nil || count != 2 {
+		t.Fatalf("capped stream: got %d rows err=%v, want 2 (Limit is a cap)", count, err)
 	}
-	if err := <-errs; err != nil || count != 3 {
-		t.Fatalf("expected 3 streamed SQL rows across 2 pages, got %d err=%v", count, err)
+	if count, err := countRows(sources.QueryOptions{}); err != nil || count != 3 {
+		t.Fatalf("unlimited stream: got %d rows err=%v, want 3 across pages", count, err)
 	}
 }
 

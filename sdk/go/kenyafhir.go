@@ -78,8 +78,19 @@ func NewExchangeClient(cfg exchange.Config) *exchange.Client {
 	return exchange.NewClient(cfg)
 }
 
-// WithSource attaches a Mode B source connector to a Config.
+// ValidateExchangeConfig reports exchange configuration mistakes (including
+// the production certification gate) without submitting anything.
+func ValidateExchangeConfig(cfg exchange.Config) error {
+	return exchange.ValidateConfig(cfg)
+}
+
+// WithSource attaches a Mode B source connector to a Config. A typed-nil
+// connector is normalized to nil so it cannot panic on first use.
 func WithSource(cfg Config, conn sources.Connector) Config {
+	if sources.IsNilConnector(conn) {
+		cfg.SourceConnector = nil
+		return cfg
+	}
 	cfg.SourceConnector = conn
 	return cfg
 }
